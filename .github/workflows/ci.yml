@@ -17,7 +17,8 @@ permissions:
 
 concurrency:
   group: extension-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft || false }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # La CI de main no publica nada: un push más reciente también puede cancelar el anterior.
+  cancel-in-progress: true
 
 jobs:
   checks:
@@ -35,25 +36,54 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # Fail-closed: cualquier evento que no sea PR, o un diff que falle, cuenta como código.
+          # Fail-closed: cualquier evento que no sea PR, o un diff que falle, cuenta como código y workflows.
           code_changed=true
+          workflows_changed=true
           if [ "$EVENT_NAME" = "pull_request" ] \
             && changed=$(git diff --no-renames --name-only HEAD^1 HEAD) \
             && [ -n "$changed" ]; then
             code_changed=false
+            workflows_changed=false
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
+                .github/*) workflows_changed=true; code_changed=true ;;
                 docs/*|*.md) ;;
-                *) code_changed=true; break ;;
+                *) code_changed=true ;;
               esac
             done <<< "$changed"
           fi
-          echo "code_changed=$code_changed" >> "$GITHUB_OUTPUT"
-          echo "code_changed=$code_changed"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
+          {
+            echo "code_changed=$code_changed"
+            echo "workflows_changed=$workflows_changed"
+          } | tee -a "$GITHUB_OUTPUT"
+      # La imagen del runner ya trae Node: sin descargar setup-node. package.json pide Node >= 20.
+      - name: Node version
+        run: |
+          node -v
+          node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'
+      # Binarios fijados por versión y SHA-256: sin acciones de terceros ni token, seguro en forks.
+      - name: Secrets in the diff (gitleaks)
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+          git diff --no-renames HEAD^1 HEAD | "$RUNNER_TEMP/gitleaks" stdin --no-banner --redact
+      - name: Workflow lint (actionlint)
+        if: steps.scope.outputs.workflows_changed == 'true'
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
       - name: Check, test and scan
         if: steps.scope.outputs.code_changed == 'true'
         run: npm run check && npm test && npm run scan
