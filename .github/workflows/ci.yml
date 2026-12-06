@@ -38,7 +38,8 @@ jobs:
           # Fail-closed: cualquier evento que no sea PR, o un diff que falle, cuenta como código.
           code_changed=true
           if [ "$EVENT_NAME" = "pull_request" ] \
-            && changed=$(git diff --no-renames --name-only HEAD^1 HEAD); then
+            && changed=$(git diff --no-renames --name-only HEAD^1 HEAD) \
+            && [ -n "$changed" ]; then
             code_changed=false
             while IFS= read -r file; do
               [ -z "$file" ] && continue
