@@ -160,6 +160,9 @@ worker (`chrome://extensions` → la extensión → **Inspeccionar vistas: servi
 chrome.storage.local.set({ origin: 'http://localhost:3000' }); // volver: chrome.storage.local.remove('origin')
 ```
 
+Solo se aceptan `https://financial-hub.es` y `http://localhost` con cualquier puerto
+(`src/origins.js`); cualquier otro valor se ignora y la extensión vuelve a Financial Hub.
+
 ## Arreglar lo que falle
 
 Dónde mirar:
