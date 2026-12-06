@@ -67,8 +67,8 @@ explorar**, recórrela y adjunta el mapa a una issue **Mejora de un bróker**.
   se interrumpe y hay que repetirla.
 - El aviso de hueco solo conoce las entregas hechas desde este navegador; Financial Hub hace su
   propia comprobación al importar.
-- Los rangos de varios años por tramos aún no se han comprobado con una cuenta real: qué falta
-  comprobar está en [`odd/tasks/myinvestor-extension-modos.md`](../../odd/tasks/myinvestor-extension-modos.md).
+- Los rangos de varios años por tramos aún no se han comprobado con una cuenta real: faltan la
+  paginación de órdenes y movimientos, los movimientos de varios años y las órdenes antiguas.
 - La firma de más de 90 días necesita que hayas navegado un momento por la web (la extensión
   aprende así el id de dispositivo que exige MyInvestor).
 
