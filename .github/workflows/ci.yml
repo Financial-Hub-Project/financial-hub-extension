@@ -1,12 +1,11 @@
 name: CI
 
 on:
+  # Sin paths-ignore en PR: un PR solo de docs debe emitir igualmente el check `checks`
+  # (lo exige guarded-merge); el paso Classify scope decide qué ejecutar.
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
   push:
     branches: [main]
     paths-ignore:
@@ -29,10 +28,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # El merge commit del PR y su primer padre (la base) bastan para el diff.
+          fetch-depth: 2
+      - name: Classify scope
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # Fail-closed: cualquier evento que no sea PR, o un diff que falle, cuenta como código.
+          code_changed=true
+          if [ "$EVENT_NAME" = "pull_request" ] \
+            && changed=$(git diff --no-renames --name-only HEAD^1 HEAD) \
+            && [ -n "$changed" ]; then
+            code_changed=false
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                docs/*|*.md) ;;
+                *) code_changed=true; break ;;
+              esac
+            done <<< "$changed"
+          fi
+          echo "code_changed=$code_changed" >> "$GITHUB_OUTPUT"
+          echo "code_changed=$code_changed"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-      - run: npm run check
-      - run: npm test
-      - name: No personal data in the repository
+      - name: Check, test and scan
+        if: steps.scope.outputs.code_changed == 'true'
+        run: npm run check && npm test && npm run scan
+      # scan recorre todos los ficheros versionados (docs incluidos), así que también corre en PR solo de docs.
+      - name: No personal data in the repository (docs-only)
+        if: steps.scope.outputs.code_changed != 'true'
         run: npm run scan

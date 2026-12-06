@@ -14,7 +14,7 @@ const PATTERNS = [
 // Downloads the popup produces; they hold real data and never belong in the repository.
 const DOWNLOADS = /(?:^|\/)[\w-]+-bundle-\d{4}-\d{2}-\d{2}\.json$/;
 
-const files = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean);
+const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
 const problems = [];
 for (const file of files) {
   if (DOWNLOADS.test(file)) problems.push(`${file}: a downloaded bundle`);
