@@ -36,7 +36,7 @@ export function gapAfter({ lastTo, from }) {
 }
 
 /** Financial Hub's import page for a delivered bundle. `modo` is the contract with the web app,
- * which ignores it until it knows it (odd/tasks/myinvestor-extension-modos.md). */
+ * which ignores it until it knows it. */
 export function importUrl(origin, importBroker, mode) {
   const url = new URL('/carteras/importar', origin);
   url.searchParams.set('broker', importBroker);

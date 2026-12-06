@@ -43,6 +43,11 @@ efectivo.
 
 ## Pendiente (se buscan colaboradores)
 
+- [ ] **Saldo inicial de los movimientos:** la respuesta de `flows` trae `startBalance` y
+      `endBalance`, pero el paquete no los lleva. Con el saldo inicial, Financial Hub probaría la
+      apertura de la cuenta; hoy una importación desde cero pide el historial desde la apertura.
+- [ ] **Posiciones actuales:** leer `securities-accounts/{id}/positions` para que Financial Hub
+      contraste con ellas el resultado de la importación y explique o pregunte cada diferencia.
 - [ ] **Carteras gestionadas (roboadvisor):** carteras indexadas, cartera metal, cartera red y el
       resto. Tienen su propia cuenta de efectivo; no se han probado.
 - [ ] **Planes de pensiones:** aportaciones, traspasos entre planes y posiciones.
@@ -67,8 +72,8 @@ explorar**, recórrela y adjunta el mapa a una issue **Mejora de un bróker**.
   se interrumpe y hay que repetirla.
 - El aviso de hueco solo conoce las entregas hechas desde este navegador; Financial Hub hace su
   propia comprobación al importar.
-- Los rangos de varios años por tramos aún no se han comprobado con una cuenta real: qué falta
-  comprobar está en [`odd/tasks/myinvestor-extension-modos.md`](../../odd/tasks/myinvestor-extension-modos.md).
+- Los rangos de varios años por tramos aún no se han comprobado con una cuenta real: faltan la
+  paginación de órdenes y movimientos, los movimientos de varios años y las órdenes antiguas.
 - La firma de más de 90 días necesita que hayas navegado un momento por la web (la extensión
   aprende así el id de dispositivo que exige MyInvestor).
 
