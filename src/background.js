@@ -11,12 +11,15 @@
 import { brokerById, brokerForUrl } from './brokers.js';
 import { importUrl } from './modes.js';
 import { failureReport } from './report.js';
+import { DEFAULT_ORIGIN, fromImportPage, importOrigin } from './origins.js';
 import { begin, failed, progressed, saved, settle, signaturePrompt } from './run.js';
 
-const DEFAULT_ORIGIN = 'https://financial-hub.es';
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const runKey = (broker) => `run:${broker}`;
 const lastToKey = (broker) => `lastTo:${broker}`;
+
+/** Financial Hub's origin, or the developer's local one when set and allowed (origins.js). */
+const configuredOrigin = async () => importOrigin((await chrome.storage.local.get({ origin: DEFAULT_ORIGIN })).origin);
 
 /** Messages are handled one at a time, so two of them never update the same read at once. */
 let queue = Promise.resolve();
@@ -144,8 +147,7 @@ const handlers = {
     try {
       if (result.deliver) {
         await chrome.storage.session.set({ pending: { broker: broker.id, bundle: result.deliver, to: run.range.to } });
-        const { origin } = await chrome.storage.local.get({ origin: DEFAULT_ORIGIN });
-        await chrome.tabs.create({ url: importUrl(origin, broker.importBroker, run.mode) });
+        await chrome.tabs.create({ url: importUrl(await configuredOrigin(), broker.importBroker, run.mode) });
       }
       // A download keeps its bundle here until the popup saves it (it may be over the quota).
       await writeRun(result.run);
@@ -157,11 +159,10 @@ const handlers = {
     return { ok: true };
   },
 
-  /** From Financial Hub's import page: the pending bundle of the broker it asks for, once. */
+  /** From Financial Hub's import page (top frame, configured origin): the pending bundle of the
+   * broker it asks for, once. */
   async 'take-bundle'(message, sender) {
-    const origin = sender.origin ?? (sender.url ? new URL(sender.url).origin : '');
-    const settings = await chrome.storage.local.get({ origin: DEFAULT_ORIGIN });
-    if (!sender.tab || origin !== settings.origin) return {};
+    if (!fromImportPage(sender, await configuredOrigin())) return {};
     const { pending } = await chrome.storage.session.get('pending');
     const broker = brokerById(pending?.broker);
     if (!broker || broker.importBroker !== message.broker) return {};
