@@ -12,18 +12,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: extension-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # Carriles separados para borrador y listo: un evento Draft tardío nunca cancela un run Ready.
+  group: extension-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # El merge commit del PR y su primer padre (la base) bastan para el diff.
+          # El merge commit del PR y su primer padre (la base) bastan para el diff HEAD^1..HEAD.
           fetch-depth: 2
       - name: Classify scope
         id: scope
@@ -34,14 +40,15 @@ jobs:
           code_changed=true
           workflows_changed=true
           if [ "$EVENT_NAME" = "pull_request" ] \
-            && changed=$(git diff --no-renames --name-only HEAD^1 HEAD) \
+            && changed=$(git diff --no-renames --name-only HEAD^1..HEAD) \
             && [ -n "$changed" ]; then
             code_changed=false
             workflows_changed=false
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
-                .github/*) workflows_changed=true; code_changed=true ;;
+                .github/workflows/*) workflows_changed=true; code_changed=true ;;
+                .github/*) code_changed=true ;;
                 docs/*|*.md) ;;
                 *) code_changed=true ;;
               esac
@@ -56,28 +63,39 @@ jobs:
         run: |
           node -v
           node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'
-      # Binarios fijados por versión y SHA-256: sin acciones de terceros ni token, seguro en forks.
+      # Binarios fijados por versión y SHA-256 (sin acciones de terceros ni token, seguro en forks)
+      # y cacheados en ~/.local/share/fh-pr-hygiene-bin para evitar descargas en cada run.
+      - name: Cache hygiene binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/fh-pr-hygiene-bin
+          key: fh-pr-hygiene-bin-${{ runner.os }}-${{ runner.arch }}-gitleaks-${{ env.GITLEAKS_VERSION }}-actionlint-${{ env.ACTIONLINT_VERSION }}
       - name: Secrets in the diff (gitleaks)
-        env:
-          GITLEAKS_VERSION: 8.30.1
-          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
-          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
-          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
-          git diff --no-renames HEAD^1 HEAD | "$RUNNER_TEMP/gitleaks" stdin --no-banner --redact
+          bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"
+          mkdir -p "$bin_dir"
+          if [ ! -x "$bin_dir/gitleaks" ]; then
+            archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+            echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
+            tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+            install -m 0755 "$RUNNER_TEMP/gitleaks" "$bin_dir/gitleaks"
+          fi
+          # Escanea únicamente las líneas añadidas de HEAD^1..HEAD: retirar un secreto nunca bloquea el PR.
+          "$bin_dir/gitleaks" git --no-banner --redact --log-opts="-m --first-parent HEAD^1..HEAD" .
       - name: Workflow lint (actionlint)
         if: steps.scope.outputs.workflows_changed == 'true'
-        env:
-          ACTIONLINT_VERSION: 1.7.12
-          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
-          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
-          echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" -color
+          bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"
+          mkdir -p "$bin_dir"
+          if [ ! -x "$bin_dir/actionlint" ]; then
+            archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+            echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
+            tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+            install -m 0755 "$RUNNER_TEMP/actionlint" "$bin_dir/actionlint"
+          fi
+          "$bin_dir/actionlint" -color
       - name: Check, test and scan
         if: steps.scope.outputs.code_changed == 'true'
         run: npm run check && npm test && npm run scan
