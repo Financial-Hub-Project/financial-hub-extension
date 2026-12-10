@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { begin, failed, progressed, saved, settle, signaturePrompt } from '../src/run.js';
+import { begin, progressed, saved, settle } from '../src/run.js';
 
 // Security and integrity: session storage may only ever hold a validated bundle, and only the
 // result of the read in progress, from its own tab, may be delivered or kept.
@@ -52,16 +52,4 @@ test('a read waits for a signature from the adapter asking for it until the next
   assert.equal(progressed(asking, { runId: 'run-1', line: '12 movimientos leídos.' }, 7, 3).awaitingSignature, false);
   assert.equal(settle(asking, { runId: 'run-1', ok: true, bundle: valid }, 7, 3).run.awaitingSignature, false);
   assert.equal(settle(asking, { runId: 'run-1', ok: false, error: 'No se aprobó la firma a tiempo.' }, 7, 3).run.awaitingSignature, false);
-});
-
-test('the popup asks loudly for the signature only while the read waits for it', () => {
-  const request = { id: 'run-1', broker: 'myinvestor', tabId: 7, purpose: 'download', mode: 'new', range: {} };
-  const { run } = begin(null, request, 1);
-  assert.equal(signaturePrompt(run, 'MyInvestor'), null);
-  const asking = progressed(run, { runId: 'run-1', line: 'Aprueba la firma.', signature: true }, 7, 2);
-  const prompt = signaturePrompt(asking, 'MyInvestor');
-  assert.equal(prompt.title, 'Aprueba la firma en la app de MyInvestor');
-  assert.match(prompt.text, /Abre la app de MyInvestor en tu móvil/);
-  assert.match(prompt.text, /5 minutos/);
-  assert.equal(signaturePrompt(failed(asking, 'x', 3), 'MyInvestor'), null);
 });

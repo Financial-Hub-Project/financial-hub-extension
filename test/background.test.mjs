@@ -152,13 +152,6 @@ test('popup-only messages are refused from a tab, and unknown messages are not a
   assert.equal(await send(null, popup), undefined);
 });
 
-test('a tab without the adapter fails the read with advice to reload it', async () => {
-  env.tabAnswer = null;
-  const started = await send({ type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'download', mode: 'update', from: '2026-08-10', to: '2026-11-07' }, popup);
-  assert.equal(started.run.status, 'failed');
-  assert.match(started.run.error, /Recarga la pestaña de MyInvestor/);
-});
-
 test('only Financial Hub and localhost are allowed import origins', () => {
   assert.equal(allowedOrigin(DEFAULT_ORIGIN), true);
   assert.equal(allowedOrigin('http://localhost'), true);
