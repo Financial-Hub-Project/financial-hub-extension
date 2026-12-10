@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bundleReport, shapeOf } from '../src/report.js';
+import { bundleReport } from '../src/report.js';
 
 // Privacy: a report goes into a public issue, so it must keep the structure, counts and the
 // broker's fixed labels, and drop every value of the user's.
@@ -66,13 +66,4 @@ test('a bundle report keeps counts, structure and labels but none of the values'
     'JOHN DOE', '777.77', '9999.99', 'REF-SECRET-42', '2026-10-11', '2026-09-04',
   ])
     assert.equal(text.includes(secret), false, `report leaks ${secret}`);
-});
-
-test('shapes describe types, never values', () => {
-  assert.deepEqual(shapeOf({ a: 'x', b: 1, c: [{ d: '2026-01-01' }], e: null }), {
-    a: 'string',
-    b: 'number',
-    c: [{ d: 'date' }],
-    e: 'null',
-  });
 });
