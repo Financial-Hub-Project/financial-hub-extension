@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: ubuntu-24.04
+    runs-on: avrea-ubuntu-24.04-1-vcpu
     timeout-minutes: 5
     env:
       GITLEAKS_VERSION: 8.30.1
@@ -97,9 +97,9 @@ jobs:
           fi
           "$bin_dir/actionlint" -color
       - name: Check, test and scan
-        if: steps.scope.outputs.code_changed == 'true'
+        if: steps.scope.outputs.code_changed == 'true' && github.event.pull_request.draft != true
         run: npm run check && npm test && npm run scan
       # scan recorre todos los ficheros versionados (docs incluidos), así que también corre en PR solo de docs.
       - name: No personal data in the repository (docs-only)
-        if: steps.scope.outputs.code_changed != 'true'
+        if: steps.scope.outputs.code_changed != 'true' && github.event.pull_request.draft != true
         run: npm run scan
