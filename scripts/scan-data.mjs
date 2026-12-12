@@ -2,7 +2,7 @@
 // Spanish DNI/NIE, a token, an e-mail address, or a downloaded bundle committed by mistake.
 // Tests and examples must use invented values that do not match these patterns.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 
 const PATTERNS = [
   ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?\d{4}){4,7}\b/],
@@ -18,7 +18,10 @@ const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).spli
 const problems = [];
 for (const file of files) {
   if (DOWNLOADS.test(file)) problems.push(`${file}: a downloaded bundle`);
-  if (file === 'scripts/scan-data.mjs' || /\.(png|jpg|ico|zip)$/i.test(file)) continue;
+  // Symlinks carry no content of their own (.claude/skills -> .agents/skills); their
+  // targets are scanned at their real paths, and reading one that points to a
+  // directory would fail with EISDIR.
+  if (file === 'scripts/scan-data.mjs' || /\.(png|jpg|ico|zip)$/i.test(file) || lstatSync(file).isSymbolicLink()) continue;
   const lines = readFileSync(file, 'utf8').split('\n');
   lines.forEach((line, index) => {
     for (const [name, pattern] of PATTERNS)
