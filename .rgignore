@@ -1,0 +1,7 @@
+# Artefactos locales y binarios: fuera de las búsquedas (además de .gitignore)
+node_modules/
+dist/
+.scratch/
+*.zip
+*-bundle-*.json
+mapa-api-*.json

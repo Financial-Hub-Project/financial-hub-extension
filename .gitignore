@@ -1,0 +1,14 @@
+# Dependencias y paquetes (la extensión se carga descomprimida, sin compilar)
+node_modules/
+dist/
+*.zip
+
+# Descargas del popup: el paquete lleva datos reales de la cuenta y nunca va al repo
+*-bundle-*.json
+mapa-api-*.json
+
+# Espacio de trabajo local de los agentes
+.scratch/
+
+# Sistema
+.DS_Store

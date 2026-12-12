@@ -1,0 +1,22 @@
+#!/bin/sh
+# Lightweight pre-commit gate (<2s): whitespace/conflict markers on the staged
+# changes, plus scripts/check.mjs and scripts/scan-data.mjs (the same checks as
+# `npm run check` and `npm run scan`, without npm startup overhead) when code,
+# tests, scripts or the manifest are staged. Tests run before opening a PR
+# (skill `probar-extension`) and in CI. Install once per clone:
+#   git config core.hooksPath .githooks
+set -eu
+
+git diff --cached --check
+
+staged="$(git diff --cached --name-only --diff-filter=ACMR)"
+if ! printf '%s\n' "$staged" | grep -Eq '^(src|test|scripts)/|^manifest\.json$'; then
+  exit 0
+fi
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "pre-commit: node not on PATH; skipping check/scan (CI will run them)." >&2
+  exit 0
+fi
+node scripts/check.mjs
+node scripts/scan-data.mjs

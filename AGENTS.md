@@ -6,7 +6,7 @@ técnico: explícale cada paso en español sencillo y haz tú el trabajo técnic
 
 ## Qué skill usar
 
-| El usuario quiere… | Skill (en `.claude/skills/`) |
+| El usuario quiere… | Skill (en `.agents/skills/`) |
 | --- | --- |
 | Instalar la extensión o te ha pasado la URL del repositorio | `empezar` |
 | Proponer un bróker nuevo o una parte que falta de uno | `explorar-broker` |
@@ -15,7 +15,8 @@ técnico: explícale cada paso en español sencillo y haz tú el trabajo técnic
 | Reportar un fallo | `reportar-issue` |
 | Resolver una issue y abrir el pull request | `resolver-issue` |
 
-Si tu herramienta no carga skills por sí sola, lee el `SKILL.md` correspondiente y síguelo.
+Si tu herramienta no carga skills por sí sola, lee el `SKILL.md` de `.agents/skills/<skill>/` y
+síguelo (`.claude/skills` enlaza a esa carpeta).
 
 ## Reglas siempre
 
@@ -24,5 +25,6 @@ Si tu herramienta no carga skills por sí sola, lee el `SKILL.md` correspondient
   issues, PR, tests ni commits. Los mapas y los informes de la extensión ya vienen sin valores.
 - La contraseña del bróker la escribe siempre el usuario; tú no instalas la extensión en Chrome por
   él, le guías.
-- Comprobaciones: `npm run check`, `npm test` y `npm run scan`.
+- Comprobaciones: `npm run check`, `npm test` y `npm run scan`. Una vez por clon:
+  `git config core.hooksPath .githooks` (pre-commit ligero).
 - Responde al usuario y escribe la documentación en español; el código y sus comentarios, en inglés.
