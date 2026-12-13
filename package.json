@@ -5,13 +5,14 @@
   "description": "Browser extension that syncs a broker account into Financial Hub, read in the user's own session.",
   "license": "MIT",
   "type": "module",
+  "packageManager": "bun@1.4.5",
   "engines": {
-    "node": ">=20"
+    "bun": ">=1.2"
   },
   "scripts": {
-    "check": "node scripts/check.mjs",
-    "test": "node --test",
-    "validate": "node scripts/validate-bundle.mjs",
-    "scan": "node scripts/scan-data.mjs"
+    "check": "bun scripts/check.mjs",
+    "test": "bun test",
+    "validate": "bun scripts/validate-bundle.mjs",
+    "scan": "bun scripts/scan-data.mjs"
   }
 }

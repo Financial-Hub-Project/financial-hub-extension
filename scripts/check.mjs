@@ -1,6 +1,5 @@
 // Static checks without dependencies: every script parses, every file the manifest names exists,
 // and every broker in the registry has its adapter folder and content scripts.
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { BROKERS } from '../src/brokers.js';
@@ -11,11 +10,13 @@ const scripts = (dir) =>
     const path = join(dir, name);
     return statSync(path).isDirectory() ? scripts(path) : path.endsWith('.js') ? [path] : [];
   });
+const transpiler = new Bun.Transpiler({ loader: 'js' });
 for (const file of scripts('src')) {
   try {
-    execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
+    transpiler.transformSync(readFileSync(file, 'utf8'));
   } catch (error) {
-    problems.push(`${file}: ${String(error.stderr).trim().split('\n')[0]}`);
+    const loc = error.position ? `:${error.position.line}:${error.position.column}` : '';
+    problems.push(`${file}${loc}: ${error.message ?? String(error)}`);
   }
 }
 const manifest = JSON.parse(readFileSync('manifest.json', 'utf8'));

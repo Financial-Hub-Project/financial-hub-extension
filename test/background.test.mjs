@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { beforeEach, test } from 'node:test';
+import { beforeEach, test } from 'bun:test';
 import { DEFAULT_ORIGIN, allowedOrigin, fromImportPage, importOrigin } from '../src/origins.js';
 
 // The service worker runs here against an in-memory `chrome`: its message listener is the one it

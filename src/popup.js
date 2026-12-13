@@ -146,7 +146,7 @@ if (broker) {
   });
   $('sync').addEventListener('click', () => start('sync'));
   // "Descargar el paquete" saves the bundle on this computer only, to inspect it or check it with
-  // `npm run validate -- <file>` while developing an adapter. Nothing is sent anywhere.
+  // `bun run validate <file>` while developing an adapter. Nothing is sent anywhere.
   $('download').addEventListener('click', () => start('download'));
   refresh();
   // A tab opened before the extension was installed or reloaded has no adapter yet.

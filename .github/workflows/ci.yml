@@ -58,11 +58,11 @@ jobs:
             echo "code_changed=$code_changed"
             echo "workflows_changed=$workflows_changed"
           } | tee -a "$GITHUB_OUTPUT"
-      # La imagen del runner ya trae Node: sin descargar setup-node. package.json pide Node >= 20.
-      - name: Node version
-        run: |
-          node -v
-          node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: github.event.pull_request.draft != true
+        with:
+          bun-version-file: package.json
+          no-cache: true
       # Binarios fijados por versión y SHA-256 (sin acciones de terceros ni token, seguro en forks)
       # y cacheados en ~/.local/share/fh-pr-hygiene-bin para evitar descargas en cada run.
       - name: Cache hygiene binaries
@@ -98,8 +98,8 @@ jobs:
           "$bin_dir/actionlint" -color
       - name: Check, test and scan
         if: steps.scope.outputs.code_changed == 'true' && github.event.pull_request.draft != true
-        run: npm run check && npm test && npm run scan
+        run: bun run check && bun test && bun run scan
       # scan recorre todos los ficheros versionados (docs incluidos), así que también corre en PR solo de docs.
       - name: No personal data in the repository (docs-only)
         if: steps.scope.outputs.code_changed != 'true' && github.event.pull_request.draft != true
-        run: npm run scan
+        run: bun run scan

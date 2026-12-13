@@ -7,7 +7,7 @@ que necesita Financial Hub. El núcleo valida el paquete y se lo entrega a Finan
 guarda en local mientras desarrollas.
 
 Puedes construir y probar un adaptador de principio a fin con tu propia cuenta sin ningún backend de
-Financial Hub: el botón **Descargar el paquete** del popup y `npm run validate` es todo lo que
+Financial Hub: el botón **Descargar el paquete** del popup y `bun run validate` es todo lo que
 necesitas. Importar el paquete de un bróker nuevo en Financial Hub requiere además que el equipo de
 Financial Hub acepte el formato en su lado; ver [Llevarlo a Financial Hub](#llevarlo-a-financial-hub).
 
@@ -41,7 +41,7 @@ proponer el bróker Trade Republic».
    `resolver-issue`); el equipo puede abrir el PR a partir de la issue. Se reproduce con datos
    inventados que siguen la forma del mapa o del informe; si hace falta probar en una cuenta real,
    lo hace el usuario en su navegador y solo comparte recuentos.
-4. **Revisión y CI.** El CI ejecuta `npm run check`, `npm test` y `npm run scan` (busca datos
+4. **Revisión y CI.** El CI ejecuta `bun run check`, `bun test` y `bun run scan` (busca datos
    personales). El PR sigue su plantilla.
 5. **Activación.** Un bróker nuevo entra con `supported: false` (solo descarga). Cuando Financial
    Hub acepta su formato, se pasa a `supported: true` y aparece **Sincronizar**.
@@ -127,17 +127,17 @@ Financial Hub.
    paquete sintético (valores inventados, nunca tus datos reales).
 7. **Escribe su guía** en `docs/brokers/<id>.md` a partir de `docs/brokers/_plantilla.md` y añádelo a
    la tabla del README.
-8. Ejecuta `npm run check`, `npm test` y `npm run scan`, y pruébalo con tu cuenta (siguiente
+8. Ejecuta `bun run check`, `bun test` y `bun run scan`, y pruébalo con tu cuenta (siguiente
    apartado).
 
 ## Probarlo
 
-Sin compilación ni dependencias: Node 20+ para las comprobaciones y Chrome para lo demás.
+Sin compilación ni dependencias: Bun para las comprobaciones y Chrome para lo demás.
 
 ```bash
-npm run check   # todos los scripts compilan, existen los ficheros del manifest, cada bróker está conectado
-npm test        # validación de paquetes, informes sin datos y registro de brókers
-npm run scan    # ningún fichero del repositorio contiene datos personales
+bun run check   # todos los scripts compilan, existen los ficheros del manifest, cada bróker está conectado
+bun test        # validación de paquetes, informes sin datos y registro de brókers
+bun run scan    # ningún fichero del repositorio contiene datos personales
 ```
 
 Con tu propia cuenta:
@@ -146,7 +146,7 @@ Con tu propia cuenta:
    tarjeta de la extensión tras cada cambio. Recarga también la pestaña del bróker, para que se
    inyecte el nuevo content script.
 2. Abre el bróker, inicia sesión y pulsa la extensión → **Descargar el paquete (pruebas)**.
-3. Comprueba el fichero: `npm run validate -- ~/Downloads/<id>-bundle-<fecha>.json`.
+3. Comprueba el fichero: `bun run validate ~/Downloads/<id>-bundle-<fecha>.json`.
 4. Ábrelo y compara algunas órdenes y movimientos con lo que muestra el bróker: fechas, cantidades,
    importes, signos y divisa.
 5. Si el bróker ya está soportado, prueba también **Sincronizar con Financial Hub** y lee la vista
@@ -187,7 +187,7 @@ Problemas habituales:
 | HTTP 202 en vez de datos (MyInvestor) | El rango necesita aprobación en la app | Aprueba la solicitud en la app del bróker; puedes cerrar el popup, la lectura sigue en la pestaña |
 | "MyInvestor devolvió una lista con más páginas…" | La API pagina una lista y la extensión no sabe pedir la página siguiente | Abre una issue «Fallo» con el informe (lleva los nombres de los campos de paginación, sin valores) y el mapa de la API de esa página |
 | No llega nada al móvil (MyInvestor) | La firma se creó pero no se envió | Navega un momento por el bróker para que `hook.js` aprenda el id de dispositivo y repite |
-| "El paquete no es válido: …" | El adaptador generó una forma incorrecta o una clave prohibida | Arregla el adaptador; `npm run validate` sobre el fichero descargado enseña todos los problemas |
+| "El paquete no es válido: …" | El adaptador generó una forma incorrecta o una clave prohibida | Arregla el adaptador; `bun run validate` sobre el fichero descargado enseña todos los problemas |
 | Error de CORS en la consola | La API rechaza peticiones desde el origen de la página | Llama a la API que usa la propia web, desde el content script, no desde el service worker |
 | Se abre Financial Hub pero no aparece el fichero | La importación está en otro origen distinto del configurado, o no está en el paso de subida de ese bróker | Revisa `origin` en el almacenamiento del service worker; abre la importación del bróker desde el principio |
 

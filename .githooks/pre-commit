@@ -1,7 +1,7 @@
 #!/bin/sh
 # Lightweight pre-commit gate (<2s): whitespace/conflict markers on the staged
 # changes, plus scripts/check.mjs and scripts/scan-data.mjs (the same checks as
-# `npm run check` and `npm run scan`, without npm startup overhead) when code,
+# `bun run check` and `bun run scan`, without `bun run` startup overhead) when code,
 # tests, scripts or the manifest are staged. Tests run before opening a PR
 # (skill `probar-extension`) and in CI. Install once per clone:
 #   git config core.hooksPath .githooks
@@ -14,9 +14,9 @@ if ! printf '%s\n' "$staged" | grep -Eq '^(src|test|scripts)/|^manifest\.json$';
   exit 0
 fi
 
-if ! command -v node >/dev/null 2>&1; then
-  echo "pre-commit: node not on PATH; skipping check/scan (CI will run them)." >&2
+if ! command -v bun >/dev/null 2>&1; then
+  echo "pre-commit: bun not on PATH; skipping check/scan (CI will run them)." >&2
   exit 0
 fi
-node scripts/check.mjs
-node scripts/scan-data.mjs
+bun scripts/check.mjs
+bun scripts/scan-data.mjs

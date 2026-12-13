@@ -6,8 +6,8 @@ Cierra #
 
 ## Pruebas
 
-- `npm run check`:
-- `npm test`:
+- `bun run check`:
+- `bun test`:
 - Prueba con una cuenta real (sin datos): <!-- recuentos de órdenes y movimientos, qué se comparó con la web del bróker -->
 
 ## Lista de comprobación

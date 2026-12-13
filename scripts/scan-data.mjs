@@ -9,7 +9,7 @@ const PATTERNS = [
   ['DNI/NIE', /\b[XYZ]?\d{7,8}[A-HJ-NP-TV-Z]\b/],
   ['JWT', /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}/],
   ['bearer token', /Bearer\s+[A-Za-z0-9._~+/-]{20,}/],
-  ['e-mail', /\b[\w.+-]+@(?!users\.noreply\.github\.com|example\.(?:com|org))[\w-]+\.[\w.-]+\b/],
+  ['e-mail', /\b[\w.+-]+@(?!users\.noreply\.github\.com|example\.(?:com|org))(?:[\w-]+\.)+[A-Za-z]{2,}\b/],
 ];
 // Downloads the popup produces; they hold real data and never belong in the repository.
 const DOWNLOADS = /(?:^|\/)[\w-]+-bundle-\d{4}-\d{2}-\d{2}\.json$/;
