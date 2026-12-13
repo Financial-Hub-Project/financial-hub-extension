@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import { begin, progressed, saved, settle } from '../src/run.js';
 
 // Security and integrity: session storage may only ever hold a validated bundle, and only the

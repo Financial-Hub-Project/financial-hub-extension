@@ -48,7 +48,7 @@ o su comprobación en `src/validate.js`.
 
 ## Output Contract
 
-Devuelve: ficheros cambiados, formato y versión del paquete, campos enviados y por qué hace falta cada uno, resultado de `npm run check` y `npm test`, y lo que queda pendiente en Financial Hub.
+Devuelve: ficheros cambiados, formato y versión del paquete, campos enviados y por qué hace falta cada uno, resultado de `bun run check` y `bun test`, y lo que queda pendiente en Financial Hub.
 
 ## References
 

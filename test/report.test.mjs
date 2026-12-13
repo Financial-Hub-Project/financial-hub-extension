@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import { bundleReport } from '../src/report.js';
 
 // Privacy: a report goes into a public issue, so it must keep the structure, counts and the

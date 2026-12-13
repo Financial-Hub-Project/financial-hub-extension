@@ -23,13 +23,13 @@ Cárgala cuando el usuario te pase la URL del repositorio o pida instalar la ext
 | Situación | Acción |
 | --- | --- |
 | No hay repositorio en la carpeta | `git clone https://github.com/Financial-Hub-Project/financial-hub-extension` |
-| Falta Node 20+ | Sigue sin Node: las comprobaciones son opcionales para usarla |
+| Falta Bun | Sigue sin Bun: las comprobaciones son opcionales para usarla |
 | Ya estaba instalada | Pide recargarla en `chrome://extensions` y recargar la pestaña del bróker |
 
 ## Execution Steps
 
 1. Clona o actualiza el repositorio (`git pull`).
-2. Si hay Node 20+: `npm run check` y `npm test`; si fallan, para y explica el error.
+2. Si hay Bun: `bun run check` y `bun test`; si fallan, para y explica el error.
 3. Dale la ruta absoluta de la carpeta y guíale: `chrome://extensions` → **Modo de desarrollador** → **Cargar descomprimida** → esa carpeta → fijar la extensión.
 4. Pide que confirme que ve el icono de Financial Hub.
 5. Pregunta qué quiere hacer y carga la skill que toque (ver `AGENTS.md`); si solo quiere usarla, enlaza la guía de su bróker en `docs/brokers/`.

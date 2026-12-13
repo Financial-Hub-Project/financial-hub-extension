@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import '../src/brokers/myinvestor/lists.js';
 
 // Data integrity: a long history read in pieces must keep every order exactly once. A gap between

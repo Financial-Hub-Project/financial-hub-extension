@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import { validateBundle } from '../src/validate.js';
 
 // A synthetic MyInvestor bundle in the exact shape the adapter builds (docs/formato-del-paquete.md).

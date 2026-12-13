@@ -16,7 +16,7 @@ Cárgala para convertir una issue (fallo, nuevo bróker o mejora) en un pull req
 - Lee la issue entera, con su informe o mapa, antes de tocar código.
 - Reproduce con datos inventados que sigan la forma del informe o del mapa; nunca pidas al usuario sus datos reales.
 - Una rama por issue: `fix/<id-broker>-<tema>` o `feat/<id-broker>-<tema>`; commits Conventional Commits.
-- No abras el PR si `npm run check`, `npm test` o `npm run scan` fallan.
+- No abras el PR si `bun run check`, `bun test` o `bun run scan` fallan.
 - Sin permiso de escritura, trabaja en un fork (`gh repo fork --clone`).
 
 ## Decision Gates
@@ -37,7 +37,7 @@ Cárgala para convertir una issue (fallo, nuevo bróker o mejora) en un pull req
 
 ## Output Contract
 
-Devuelve: enlace del PR, qué cambia, resultados de `npm run check`, `npm test` y `npm run scan`, y qué no se pudo probar.
+Devuelve: enlace del PR, qué cambia, resultados de `bun run check`, `bun test` y `bun run scan`, y qué no se pudo probar.
 
 ## References
 
