@@ -14,9 +14,12 @@
 1. Abre `newapp.myinvestor.es` e inicia sesión (la contraseña la escribes tú).
 2. Pulsa la extensión y elige qué quieres hacer:
    - **Actualizar una cartera** (por defecto): trae los **últimos 90 días**, sin pasos extra, a una
-     cartera que ya tienes. Puedes elegir **Desde** otra fecha. Si la última entrega a Financial
-     Hub desde este navegador es de hace más de 89 días, o no hay ninguna, la extensión avisa de
-     que quedaría un hueco y propone leer desde esa fecha.
+     cartera que ya tienes. Puedes elegir **Desde** otra fecha. La lectura siempre empieza al menos
+     **7 días antes** del borde de lo que ya tiene la cartera (la última entrega a Financial Hub
+     desde este navegador o, si no hay ninguna, la fecha que elijas): así la actualización solapa
+     con lo importado aunque un traspaso entre fondos quede partido o la cuenta no dé saldo, y lo
+     repetido no se duplica. Si ese margen pasa de 90 días, pedirá la firma. Sin entregas previas
+     ni fecha elegida, la extensión avisa de que puede quedar un hueco.
    - **Importar desde cero**: para una cartera nueva. Pon la fecha de apertura de tu cuenta (o una
      anterior) para no dejar nada fuera.
 3. Pulsa **Sincronizar con Financial Hub**. Para más de 90 días, MyInvestor manda una solicitud de
@@ -66,6 +69,10 @@ explorar**, recórrela y adjunta el mapa a una issue **Mejora de un bróker**.
 
 ## Limitaciones conocidas
 
+- La API no da el valor liquidativo de las órdenes de fondos (ni el precio de las de acciones): el
+  paquete lo deriva del importe y los títulos. Financial Hub reconoce igualmente como la misma
+  operación la que importaste antes con los ficheros de Inversis (con el valor liquidativo
+  publicado) y viceversa, por su número de operación, fechas, títulos e importe.
 - La primera vez tras instalar o recargar la extensión, recarga también la pestaña de MyInvestor
   (el popup te lo pide).
 - La lectura vive en la pestaña de MyInvestor: si la cierras o la recargas antes de que termine,
