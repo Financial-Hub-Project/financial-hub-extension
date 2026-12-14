@@ -7,7 +7,7 @@
 
 import { BROKERS, brokerForUrl } from './brokers.js';
 import { readRecording, startRecording } from './explorer.js';
-import { gapAfter, rangeFor, showDay, todayOf } from './modes.js';
+import { gapAfter, OVERLAP_DAYS, rangeFor, showDay, todayOf } from './modes.js';
 import { apiMap, failureReport } from './report.js';
 import { signaturePrompt } from './run.js';
 
@@ -54,14 +54,24 @@ function save(name, text) {
 
 const selected = (name) => document.querySelector(`input[name=${name}]:checked`).value;
 
+/** The dates of a mode: `since` reads from the «Desde» day, else the recent days. */
+const rangeOf = (mode, since) =>
+  rangeFor({
+    mode,
+    since,
+    from: mode === 'new' ? $('opened').value : since ? $('since').value : '',
+    today,
+    recentDays: broker.recentDays,
+    lastTo,
+  });
+
 /** The mode and the dates picked, or an `error` to show. */
 function picked() {
   const mode = selected('mode');
-  const from = mode === 'new' ? $('opened').value : selected('range') === 'since' ? $('since').value : '';
-  return { mode, ...rangeFor({ mode, from, today, recentDays: broker.recentDays }) };
+  return { mode, ...rangeOf(mode, mode === 'update' && selected('range') === 'since') };
 }
 
-/** Shows the options of the mode, the gap warning and whether the broker will ask for a signature. */
+/** Shows the options of the mode, where an update starts and whether the broker will ask for a signature. */
 function refresh() {
   const { recentDays, name } = broker;
   const mode = selected('mode');
@@ -69,16 +79,24 @@ function refresh() {
   $('update-options').hidden = mode !== 'update';
   $('new-options').hidden = mode !== 'new';
   const range = picked();
-  let gap = mode === 'update' && range.from ? gapAfter({ lastTo, from: range.from }) : null;
-  if (gap?.unknown && !recent) gap = null; // a start the user picked needs no guess
-  $('gap').hidden = !gap;
-  $('gap-fix').hidden = !gap?.from;
-  if (gap?.from) {
-    const start = recent ? `los últimos ${recentDays} días` : `desde el ${showDay(range.from)}`;
-    $('gap-text').textContent = `Tu última entrega a Financial Hub desde este navegador llega hasta el ${showDay(gap.from)}: leyendo ${start} quedaría un hueco.`;
-    $('gap-fix').textContent = `Leer desde el ${showDay(gap.from)}`;
-  } else if (gap?.unknown)
-    $('gap-text').textContent = `Este navegador aún no ha entregado esta cuenta a Financial Hub. Si tu cartera no tiene movimientos de los últimos ${recentDays} días, puede quedar un hueco: elige «Desde» el día de su último movimiento.`;
+  // The recent days stretch back to the week before the last delivery: then they need a signature.
+  const recentRange = rangeOf('update', false);
+  $('recent-label').textContent = recentRange.signature
+    ? `Desde el ${showDay(recentRange.from)}, ${OVERLAP_DAYS} días antes de tu última entrega (con firma)`
+    : `Últimos ${recentDays} días (sin firma)`;
+  const empty = mode === 'update' && !recent && !$('since').value;
+  const unknown = mode === 'update' && recent && !range.error && gapAfter({ lastTo, today });
+  const moved = mode === 'update' && range.overlap?.moved;
+  $('gap').hidden = !(empty || unknown || moved);
+  if (empty)
+    $('gap-text').textContent = `Elige el día «Desde»: el último que ya tiene tu cartera. Se leerá desde ${OVERLAP_DAYS} días antes, para que la actualización solape con lo importado. Lo repetido no se duplica.`;
+  else if (moved) {
+    const edge = range.overlap.source === 'delivery'
+      ? `tu última entrega a Financial Hub desde este navegador (${showDay(range.overlap.edge)})`
+      : `el ${showDay(range.overlap.edge)}`;
+    $('gap-text').textContent = `Se leerá desde el ${showDay(range.from)}: ${OVERLAP_DAYS} días antes de ${edge}, para que la actualización solape con lo que ya tiene tu cartera (traspasos entre fondos y cuentas sin saldo). Lo repetido no se duplica.`;
+  } else if (unknown)
+    $('gap-text').textContent = `Este navegador aún no ha entregado esta cuenta a Financial Hub. Si tu cartera no tiene movimientos de los últimos ${recentDays} días, puede quedar un hueco: elige «Desde» el día de su último movimiento (se leerán ${OVERLAP_DAYS} días antes).`;
   $('confirmation').hidden = !(range.signature || (mode === 'new' && !range.from));
   $('confirmation').textContent = `Para leer más de ${recentDays} días, ${name} te pedirá aprobar una firma (norma europea PSD2) en la app de tu móvil. Puedes cerrar esta ventana mientras tanto: la lectura sigue en la pestaña de ${name}.`;
 }
@@ -132,18 +150,12 @@ if (broker) {
   $('intro').textContent = broker.supported
     ? `Lee tus órdenes y movimientos en esta pestaña de ${broker.name} y los lleva a Financial Hub, donde los revisas antes de importarlos.`
     : `${broker.name} aún no se puede importar en Financial Hub: descarga el paquete para probar el adaptador.`;
-  $('recent-label').textContent = `Últimos ${broker.recentDays} días (sin firma)`;
   for (const id of ['since', 'opened']) $(id).max = today;
   $('controls').hidden = false;
   $('sync').hidden = !broker.supported;
   lastTo = (await chrome.storage.local.get(`lastTo:${broker.id}`))[`lastTo:${broker.id}`] ?? null;
   for (const input of document.querySelectorAll('#controls input'))
     for (const type of ['input', 'change']) input.addEventListener(type, refresh);
-  $('gap-fix').addEventListener('click', () => {
-    document.querySelector('input[name=range][value=since]').checked = true;
-    $('since').value = lastTo ?? '';
-    refresh();
-  });
   $('sync').addEventListener('click', () => start('sync'));
   // "Descargar el paquete" saves the bundle on this computer only, to inspect it or check it with
   // `bun run validate <file>` while developing an adapter. Nothing is sent anywhere.
