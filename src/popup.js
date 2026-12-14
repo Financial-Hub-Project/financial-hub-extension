@@ -54,11 +54,21 @@ function save(name, text) {
 
 const selected = (name) => document.querySelector(`input[name=${name}]:checked`).value;
 
+/** The dates of a mode: `since` reads from the «Desde» day, else the recent days. */
+const rangeOf = (mode, since) =>
+  rangeFor({
+    mode,
+    since,
+    from: mode === 'new' ? $('opened').value : since ? $('since').value : '',
+    today,
+    recentDays: broker.recentDays,
+    lastTo,
+  });
+
 /** The mode and the dates picked, or an `error` to show. */
 function picked() {
   const mode = selected('mode');
-  const from = mode === 'new' ? $('opened').value : selected('range') === 'since' ? $('since').value : '';
-  return { mode, ...rangeFor({ mode, from, today, recentDays: broker.recentDays, lastTo }) };
+  return { mode, ...rangeOf(mode, mode === 'update' && selected('range') === 'since') };
 }
 
 /** Shows the options of the mode, where an update starts and whether the broker will ask for a signature. */
@@ -69,12 +79,20 @@ function refresh() {
   $('update-options').hidden = mode !== 'update';
   $('new-options').hidden = mode !== 'new';
   const range = picked();
-  const unknown = mode === 'update' && recent && !range.error && gapAfter({ lastTo });
+  // The recent days stretch back to the week before the last delivery: then they need a signature.
+  const recentRange = rangeOf('update', false);
+  $('recent-label').textContent = recentRange.signature
+    ? `Desde el ${showDay(recentRange.from)}, ${OVERLAP_DAYS} días antes de tu última entrega (con firma)`
+    : `Últimos ${recentDays} días (sin firma)`;
+  const empty = mode === 'update' && !recent && !$('since').value;
+  const unknown = mode === 'update' && recent && !range.error && gapAfter({ lastTo, today });
   const moved = mode === 'update' && range.overlap?.moved;
-  $('gap').hidden = !(unknown || moved);
-  if (moved) {
-    const edge = range.overlap.edge === lastTo
-      ? `tu última entrega a Financial Hub desde este navegador (${showDay(lastTo)})`
+  $('gap').hidden = !(empty || unknown || moved);
+  if (empty)
+    $('gap-text').textContent = `Elige el día «Desde»: el último que ya tiene tu cartera. Se leerá desde ${OVERLAP_DAYS} días antes, para que la actualización solape con lo importado. Lo repetido no se duplica.`;
+  else if (moved) {
+    const edge = range.overlap.source === 'delivery'
+      ? `tu última entrega a Financial Hub desde este navegador (${showDay(range.overlap.edge)})`
       : `el ${showDay(range.overlap.edge)}`;
     $('gap-text').textContent = `Se leerá desde el ${showDay(range.from)}: ${OVERLAP_DAYS} días antes de ${edge}, para que la actualización solape con lo que ya tiene tu cartera (traspasos entre fondos y cuentas sin saldo). Lo repetido no se duplica.`;
   } else if (unknown)
@@ -132,7 +150,6 @@ if (broker) {
   $('intro').textContent = broker.supported
     ? `Lee tus órdenes y movimientos en esta pestaña de ${broker.name} y los lleva a Financial Hub, donde los revisas antes de importarlos.`
     : `${broker.name} aún no se puede importar en Financial Hub: descarga el paquete para probar el adaptador.`;
-  $('recent-label').textContent = `Últimos ${broker.recentDays} días (sin firma)`;
   for (const id of ['since', 'opened']) $(id).max = today;
   $('controls').hidden = false;
   $('sync').hidden = !broker.supported;
