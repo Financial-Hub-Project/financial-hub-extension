@@ -93,7 +93,9 @@ Notas de MyInvestor:
 - Los movimientos de los últimos 90 días llegan al momento; un rango más largo necesita que el
   titular lo apruebe en la app de MyInvestor (el adaptador envía la solicitud y la espera).
 - Las órdenes de un rango largo se piden por ventanas de un año y se deduplican por `reference` /
-  `id`; el paquete es el mismo que con un único rango.
+  `id`, conservando la versión `COMPLETE`; el paquete es el mismo que con un único rango.
+- La versión 1 no identifica cuentas: admite una cuenta de valores y una de efectivo por divisa. Con
+  más, el adaptador no genera el paquete.
 - El importe del listado de órdenes de fondos es una estimación al dar la orden; el importe
   ejecutado está en `detail.relatedOperations`.
 - Los dividendos solo llegan como movimientos de efectivo, netos de retención.

@@ -47,11 +47,19 @@ Las órdenes se piden por tramos de un año y sin duplicados; los movimientos de
 sola petición por cuenta, así que un rango de más de 90 días pide una firma por cada cuenta de
 efectivo.
 
+La lectura se detiene, sin entregar nada, si una respuesta llega vacía o con paginación
+contradictoria, o si una misma referencia trae datos incompatibles. Si una orden aparece en dos
+tramos, se conserva su versión completada.
+
 ## Pendiente (se buscan colaboradores)
 
 - [ ] **Saldo inicial de los movimientos:** la respuesta de `flows` trae `startBalance` y
       `endBalance`, pero el paquete no los lleva. Con el saldo inicial, Financial Hub probaría la
       apertura de la cuenta; hoy una importación desde cero pide el historial desde la apertura.
+- [ ] **Varias cuentas:** el paquete no distingue cuentas. Con más de una cuenta de valores, o dos
+      de efectivo en la misma divisa, la extensión se detiene antes de leer órdenes o pedir firmas
+      para no mezclarlas; importa cada cuenta con sus ficheros de Inversis. Separarlas exige una
+      versión nueva del paquete que Financial Hub acepte.
 - [ ] **Posiciones actuales:** leer `securities-accounts/{id}/positions` para que Financial Hub
       contraste con ellas el resultado de la importación y explique o pregunte cada diferencia.
 - [ ] **Carteras gestionadas (roboadvisor):** carteras indexadas, cartera metal, cartera red y el
