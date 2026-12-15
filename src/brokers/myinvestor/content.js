@@ -8,7 +8,9 @@ const FORMAT = 'financial-hub/myinvestor-api';
 const SIGNATURE_POLL_MS = 3000;
 // The popup tells the user they have 5 minutes (signaturePrompt in run.js).
 const SIGNATURE_TIMEOUT_MS = 5 * 60 * 1000;
-const { checkComplete, dateWindows, readPages, readWindows } = globalThis.fhLists;
+/** Limit for one request, body included: without it a stalled one would leave the read going on forever. */
+const REQUEST_TIMEOUT_MS = 60_000;
+const { checkAccounts, checkComplete, dateWindows, readPages, readWindows, requireList } = globalThis.fhLists;
 
 function token() {
   const raw = localStorage.getItem('myinvestor-app:TOKEN');
@@ -30,13 +32,22 @@ function headers(extra = {}) {
 }
 
 async function call(path, init = {}) {
-  const response = await fetch(`${API}${path}`, { ...init, headers: headers(init.headers) });
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const timedOut = (error) =>
+    signal.aborted ? new Error(`MyInvestor no respondió a tiempo en ${endpoint(path)}. Vuelve a intentarlo.`) : error;
+  let response;
+  try {
+    response = await fetch(`${API}${path}`, { ...init, headers: headers(init.headers), signal });
+  } catch (error) {
+    throw timedOut(error);
+  }
   if (response.status === 401)
     throw new Error('La sesión de MyInvestor ha caducado. Recarga la página y vuelve a intentarlo.');
   let body = null;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
+    if (signal.aborted) throw timedOut(error);
     // An empty or non-JSON body is reported by status below.
   }
   return { status: response.status, body, data: body && body.payload ? body.payload.data : body };
@@ -53,16 +64,20 @@ const endpoint = (path) =>
 async function get(path) {
   const { status, data } = await call(path);
   if (status !== 200) throw new Error(`MyInvestor respondió ${status} en ${endpoint(path)}`);
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    throw new Error(`MyInvestor devolvió una respuesta vacía o con otra forma en ${endpoint(path)}`);
   return data;
 }
 
 /** Every item of a list endpoint, following its pages when the response has them (lists.js). */
-const list = (path) =>
+const list = (path, key) =>
   readPages(async (page) => {
-    const { status, body } = await call(page ? `${path}&${page.key}=${page.value}` : path);
+    const { status, body } = await call(
+      page ? `${path}${path.includes('?') ? '&' : '?'}${page.key}=${page.value}` : path,
+    );
     if (status !== 200) throw new Error(`MyInvestor respondió ${status} en ${endpoint(path)}`);
     return body;
-  });
+  }, key);
 
 const day = (date) => date.toISOString().slice(0, 10);
 
@@ -120,39 +135,46 @@ async function flows(accountUuid, from, to, log) {
 }
 
 async function collect({ from, to }, log) {
-  const securities = await get('/cperf-server/api/v2/securities-accounts/self-basic');
-  const cashAccounts = await get('/cperf-server/api/v2/cash-accounts/self');
+  const securities = await list('/cperf-server/api/v2/securities-accounts/self-basic');
+  const cashAccounts = await list('/cperf-server/api/v2/cash-accounts/self');
+  checkAccounts(securities, cashAccounts);
   const fundOrders = [];
   const stockOrders = [];
   const windows = dateWindows(from, to).length;
   if (windows > 1) log(`Leyendo las órdenes en ${windows} tramos de un año…`);
   for (const account of securities) {
     // Orders are asked for one year at a time and kept once each, whatever the windows return.
+    const reference = (order) => order.reference;
     const funds = await readWindows({
       from,
       to,
-      key: (order) => order.reference,
+      key: reference,
+      same: ['isin', 'operationType', 'currency'],
+      exact: ['shares'],
       read: (start, end) =>
-        list(`/cperf-server/api/v3/securities-accounts/${account.accountId}/orders?dateFrom=${start}&dateTo=${end}`),
+        list(`/cperf-server/api/v3/securities-accounts/${account.accountId}/orders?dateFrom=${start}&dateTo=${end}`, reference),
     });
     for (const order of funds) {
       const detail =
         order.status === 'COMPLETE'
           ? await get(`/cperf-server/api/v2/securities-accounts/${account.accountId}/orders/${order.reference}`)
           : null;
+      const executions = detail && requireList(detail.relatedOperations);
+      if (executions && !executions.length)
+        throw new Error('MyInvestor devolvió una orden completada sin su ejecución.');
       fundOrders.push({
         ...pick(order, FUND_FIELDS),
-        detail: detail && {
-          relatedOperations: (detail.relatedOperations ?? []).map((item) => pick(item, EXECUTION_FIELDS)),
-        },
+        detail: executions && { relatedOperations: executions.map((item) => pick(item, EXECUTION_FIELDS)) },
       });
     }
+    const orderId = (order) => order.id;
     const stocks = await readWindows({
       from,
       to,
-      key: (order) => order.id,
+      key: orderId,
+      same: ['operation', 'marketId'],
       read: (start, end) =>
-        list(`/broker/v2/stock-orders?stockAccountId=${account.accountId}&type=ALL&dateFrom=${start}&dateTo=${end}`),
+        list(`/broker/v2/stock-orders?stockAccountId=${account.accountId}&type=ALL&dateFrom=${start}&dateTo=${end}`, orderId),
     });
     for (const order of stocks) {
       const detail = order.status === 'COMPLETE' ? await get(`/broker/v2/stock-orders/${order.id}`) : null;
@@ -163,7 +185,7 @@ async function collect({ from, to }, log) {
   const cash = [];
   for (const account of cashAccounts) {
     const { body, data } = await flows(account.accountUuid, from, to, log);
-    const flowList = data?.flowList ?? [];
+    const flowList = requireList(data?.flowList);
     checkComplete(body, flowList.length);
     cash.push({ currency: account.currency, flows: flowList.map((flow) => pick(flow, FLOW_FIELDS)) });
   }
