@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   # Carriles separados para borrador y listo: un evento Draft tardío nunca cancela un run Ready.
-  group: extension-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft }}
+  group: extension-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft || false }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
@@ -63,14 +63,18 @@ jobs:
         with:
           bun-version-file: package.json
           no-cache: true
-      # Binarios fijados por versión y SHA-256 (sin acciones de terceros ni token, seguro en forks)
+      # Repo público: no puede consumir Financial-Hub-Project/.github (privado), así que fija binarios
+      # por versión y SHA-256 (sin acciones de terceros ni token, seguro en forks). Se omite en
+      # `ready_for_review` porque el HEAD SHA ya pasó higiene en borrador.
       # y cacheados en ~/.local/share/fh-pr-hygiene-bin para evitar descargas en cada run.
       - name: Cache hygiene binaries
+        if: github.event.action != 'ready_for_review'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/fh-pr-hygiene-bin
           key: fh-pr-hygiene-bin-${{ runner.os }}-${{ runner.arch }}-gitleaks-${{ env.GITLEAKS_VERSION }}-actionlint-${{ env.ACTIONLINT_VERSION }}
       - name: Secrets in the diff (gitleaks)
+        if: github.event.action != 'ready_for_review'
         run: |
           bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"
           mkdir -p "$bin_dir"
@@ -84,7 +88,7 @@ jobs:
           # Escanea únicamente las líneas añadidas de HEAD^1..HEAD: retirar un secreto nunca bloquea el PR.
           "$bin_dir/gitleaks" git --no-banner --redact --log-opts="-m --first-parent HEAD^1..HEAD" .
       - name: Workflow lint (actionlint)
-        if: steps.scope.outputs.workflows_changed == 'true'
+        if: github.event.action != 'ready_for_review' && steps.scope.outputs.workflows_changed == 'true'
         run: |
           bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"
           mkdir -p "$bin_dir"
