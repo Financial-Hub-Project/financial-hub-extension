@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Financial Hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Sincroniza tu bróker con tu cartera de Financial Hub, leyendo tus datos en tu propia sesión.",
   "minimum_chrome_version": "111",
   "icons": {
@@ -51,8 +51,8 @@
     },
     {
       "matches": [
-        "https://financial-hub.es/carteras/importar*",
-        "http://localhost/carteras/importar*"
+        "https://financial-hub.es/*",
+        "http://localhost/*"
       ],
       "js": [
         "src/financial-hub.js"

@@ -4,81 +4,257 @@
     <meta charset="utf-8" />
     <title>Financial Hub</title>
     <style>
-      body { font: 13px/1.45 system-ui, sans-serif; width: 330px; margin: 0; padding: 14px; color: #111; }
-      h1 { font-size: 14px; margin: 0 0 6px; }
-      h2 { font-size: 12px; margin: 14px 0 4px; color: #555; text-transform: uppercase; letter-spacing: .04em; }
-      p { margin: 0 0 10px; color: #555; }
-      fieldset { border: 0; margin: 0 0 6px; padding: 0; }
-      legend { font-weight: 600; margin-bottom: 2px; }
-      label { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
-      label.choice { align-items: flex-start; }
-      label.choice input { margin-top: 3px; }
-      small { color: #555; }
-      .options { margin: 0 0 6px 4px; padding-left: 8px; border-left: 2px solid #eee; }
-      button { width: 100%; margin-top: 8px; padding: 8px; border: 0; border-radius: 6px; background: #111; color: #fff; font-weight: 600; cursor: pointer; }
-      button.secondary { background: #eee; color: #111; }
-      button.link { width: auto; margin: 4px 0 0; padding: 0; background: none; color: #0b57d0; text-decoration: underline; }
+      :root {
+        --bg: #ffffff;
+        --surface: #f7f8fa;
+        --border: #e2e6ec;
+        --text: #111827;
+        --muted: #5b6472;
+        --accent: #111827;
+        --accent-hover: #1f2937;
+        --ok-bg: #ecfdf5;
+        --ok-border: #a7f3d0;
+        --ok-text: #065f46;
+        --warn-bg: #fffbeb;
+        --warn-border: #fde68a;
+        --warn-text: #92400e;
+        --err-bg: #fef2f2;
+        --err-border: #fecaca;
+        --err-text: #991b1b;
+      }
+      * { box-sizing: border-box; }
+      body { font: 13px/1.45 system-ui, -apple-system, sans-serif; width: 360px; margin: 0; padding: 14px; color: var(--text); background: var(--bg); }
+      h1 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+      h2 { font-size: 11px; font-weight: 700; margin: 0 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+      p { margin: 0 0 8px; color: var(--muted); }
+      small { color: var(--muted); font-size: 12px; }
+      select, input[type="date"] {
+        width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 7px;
+        background: #fff; color: var(--text); font: inherit;
+      }
+      button {
+        width: 100%; margin-top: 8px; padding: 9px 12px; border: 0; border-radius: 8px;
+        background: var(--accent); color: #fff; font: 600 13px/1.2 system-ui, sans-serif; cursor: pointer;
+        transition: background .12s ease, opacity .12s ease;
+      }
+      button:hover:not(:disabled) { background: var(--accent-hover); }
+      button.primary-ok { background: #047857; }
+      button.primary-ok:hover:not(:disabled) { background: #065f46; }
+      button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+      button.secondary:hover:not(:disabled) { background: #eef1f5; }
+      button.danger { background: var(--err-bg); color: var(--err-text); border: 1px solid var(--err-border); }
+      button.danger:hover:not(:disabled) { background: #fee2e2; }
+      button.link {
+        width: auto; margin: 6px 0 0; padding: 2px 0; background: none; color: #0b57d0;
+        text-decoration: underline; font-weight: 500;
+      }
+      button.compact { width: auto; margin: 0; padding: 5px 10px; font-size: 12px; white-space: nowrap; }
       button:disabled { opacity: .5; cursor: default; }
-      ol { margin: 6px 0 0; padding-left: 18px; color: #333; }
-      .error { color: #b00020; }
-      .warn { color: #8a5a00; }
-      .hint { color: #555; list-style: none; margin-left: -18px; }
-      .ok { color: #1b5e20; }
+
+      .header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+      .version { font-size: 11px; color: var(--muted); background: var(--surface); padding: 2px 6px; border-radius: 999px; border: 1px solid var(--border); }
+
+      #fh-bar {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 8px 10px; margin-bottom: 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface);
+      }
+      #fh-bar.connected { background: var(--ok-bg); border-color: var(--ok-border); }
+      #fh-bar.warn { background: var(--warn-bg); border-color: var(--warn-border); }
+      .fh-state { display: flex; align-items: center; gap: 7px; min-width: 0; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: #9ca3af; }
+      #fh-bar.connected .dot { background: #10b981; }
+      #fh-bar.warn .dot { background: #f59e0b; }
+      #fh-status-text { font-size: 12px; color: var(--text); line-height: 1.3; }
+
+      .segmented {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; margin-bottom: 10px;
+        background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+      }
+      .segmented button {
+        margin: 0; padding: 7px 6px; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px;
+      }
+      .segmented button[aria-selected="true"] {
+        background: #fff; color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+      }
+
+      .card { padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); margin-bottom: 8px; }
+      .card.ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok-text); }
+      .card.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn-text); }
+      .field { margin-bottom: 8px; }
+      .field label { display: block; font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
+
+      .badge {
+        display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 999px;
+        font-size: 12px; font-weight: 600; line-height: 1.25;
+      }
+      .badge.ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid var(--ok-border); }
+      .badge.warn { background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border); }
+      .badge.neutral { background: #eef1f5; color: var(--text); border: 1px solid var(--border); }
+
+      details.advanced { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
+      details.advanced summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); list-style: none; }
+      details.advanced summary::-webkit-details-marker { display: none; }
+      details.advanced summary::before { content: '▸ '; }
+      details.advanced[open] summary::before { content: '▾ '; }
+      .advanced-body { margin-top: 8px; }
+      .check-row { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 6px; cursor: pointer; }
+
+      #notice { margin: 8px 0; padding: 8px 10px; border-radius: 8px; font-size: 12px; }
+      #notice.error { background: var(--err-bg); border: 1px solid var(--err-border); color: var(--err-text); }
+      #notice.warn { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); }
+      #notice.ok { background: var(--ok-bg); border: 1px solid var(--ok-border); color: var(--ok-text); }
+
       /* Pinned to the top: the popup is taller than its window and opens wherever it was scrolled. */
-      #signature { position: sticky; top: 0; z-index: 1; margin: 0 0 12px; padding: 12px; border: 2px solid #b45309; border-radius: 8px; background: #fff4e5; color: #4a2a00; box-shadow: 0 4px 12px rgba(0, 0, 0, .18); }
-      #signature strong { display: block; font-size: 15px; margin-bottom: 4px; color: #7c2d12; }
-      #signature span { display: block; }
+      #signature {
+        position: sticky; top: 0; z-index: 2; margin: 0 0 10px; padding: 11px 12px;
+        border: 2px solid #b45309; border-radius: 9px; background: #fff4e5; color: #4a2a00;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, .15);
+      }
+      #signature strong { display: block; font-size: 14px; margin-bottom: 3px; color: #7c2d12; }
+      #signature span { display: block; font-size: 12px; }
+
+      #run { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+      #progress-wrap { margin: 6px 0 8px; }
+      #progress-bar { width: 100%; height: 7px; accent-color: var(--accent); }
+      #progress-label { font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 4px; }
+
+      .counts { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 8px; }
+      .actions-inline { display: flex; flex-direction: column; gap: 2px; align-items: stretch; }
+      .actions-inline .link { align-self: center; }
+
+      ol { margin: 6px 0 0; padding-left: 18px; color: #374151; font-size: 12px; max-height: 150px; overflow-y: auto; }
+      .error { color: var(--err-text); }
+      .warn { color: var(--warn-text); }
+      .hint { color: var(--muted); list-style: none; margin-left: -18px; }
+      .ok { color: var(--ok-text); }
       .signature-line { color: #b45309; font-weight: 700; }
-      #recording { margin: 8px 0 0; padding: 10px 12px; border: 2px solid #b00020; border-radius: 8px; background: #fdecee; color: #5f0010; font-weight: 600; }
+
+      #explore { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+      #recording {
+        margin: 6px 0 8px; padding: 8px 10px; border: 1px solid var(--err-border); border-radius: 8px;
+        background: var(--err-bg); color: var(--err-text); font-size: 12px; font-weight: 600;
+      }
+      #explore-checklist { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+      #explore-checklist li {
+        display: flex; align-items: flex-start; gap: 7px; padding: 6px 8px; border-radius: 7px;
+        border: 1px solid var(--border); background: var(--surface); font-size: 12px;
+      }
+      #explore-checklist li.done { background: var(--ok-bg); border-color: var(--ok-border); }
+      .chk-mark { font-weight: 700; flex: 0 0 auto; width: 14px; text-align: center; color: var(--muted); }
+      #explore-checklist li.done .chk-mark { color: var(--ok-text); }
+      .chk-body { min-width: 0; flex: 1; }
+      .chk-title { font-weight: 600; color: var(--text); display: flex; justify-content: space-between; gap: 6px; }
+      .chk-hint { font-size: 11px; color: var(--muted); margin-top: 1px; }
+      .btn-row { display: flex; gap: 6px; }
+      .btn-row button { flex: 1; }
     </style>
   </head>
   <body>
     <div id="signature" role="alert" hidden><strong id="signature-title"></strong><span id="signature-text"></span></div>
-    <h1 id="title">Financial Hub</h1>
-    <p id="intro">Abre esta ventana desde la web de tu bróker con la sesión iniciada.</p>
-    <div id="controls" hidden>
-      <fieldset>
-        <legend>¿Qué quieres hacer?</legend>
-        <label class="choice">
-          <input type="radio" name="mode" value="update" checked />
-          <span>Actualizar una cartera<br /><small>Trae los movimientos recientes a una cartera que ya tienes en Financial Hub.</small></span>
-        </label>
-        <label class="choice">
-          <input type="radio" name="mode" value="new" />
-          <span>Importar desde cero<br /><small>Lee la cuenta desde que la abriste, para una cartera nueva.</small></span>
-        </label>
-      </fieldset>
-      <div class="options" id="update-options">
-        <label><input type="radio" name="range" value="recent" checked /> <span id="recent-label">Últimos días</span></label>
-        <label><input type="radio" name="range" value="since" /> Desde <input type="date" id="since" /></label>
-        <div class="warn" id="gap" hidden>
-          <span id="gap-text"></span>
-        </div>
-      </div>
-      <div class="options" id="new-options" hidden>
-        <label>Abrí la cuenta el <input type="date" id="opened" /></label>
-        <small>Pon la fecha de apertura de tu cuenta o una anterior, para no dejar nada fuera.</small>
-      </div>
-      <p class="warn" id="confirmation" hidden></p>
-      <button id="sync">Sincronizar con Financial Hub</button>
-      <button id="download" class="secondary">Descargar el paquete (pruebas)</button>
+
+    <div class="header">
+      <h1 id="title">Financial Hub</h1>
+      <span id="version" class="version"></span>
     </div>
-    <p id="notice" hidden></p>
+
+    <div id="fh-bar" hidden>
+      <div class="fh-state">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="fh-status-text">Comprobando conexión con Financial Hub…</span>
+      </div>
+      <button id="open-fh" class="secondary compact" hidden>Abrir FH</button>
+    </div>
+
+    <p id="intro">Abre esta ventana desde la web de tu bróker con la sesión iniciada.</p>
+
+    <div id="controls" hidden>
+      <div class="segmented" role="tablist" aria-label="Modo de sincronización">
+        <button type="button" id="tab-update" role="tab" aria-selected="true" data-mode="update">Actualizar cartera</button>
+        <button type="button" id="tab-new" role="tab" aria-selected="false" data-mode="new">Importar desde cero</button>
+      </div>
+
+      <div id="update-panel" class="card">
+        <div id="portfolio-group" class="field" hidden>
+          <label for="portfolio">Cartera destino</label>
+          <select id="portfolio"></select>
+        </div>
+        <div id="range-badge-wrap">
+          <span id="range-badge" class="badge ok"></span>
+        </div>
+        <small id="range-note" style="display:block; margin-top:6px;"></small>
+      </div>
+
+      <div id="new-panel" class="card" hidden>
+        <p id="new-range-text" style="color: var(--text); margin-bottom: 6px;"></p>
+        <span class="badge warn">&gt;90 días · Pedirá firma en la app de MyInvestor</span>
+        <small style="display:block; margin-top:6px;">Norma europea PSD2: aprueba la solicitud en la app de tu móvil cuando aparezca el aviso.</small>
+      </div>
+
+      <button id="sync">Actualizar cartera</button>
+
+      <details class="advanced" id="advanced">
+        <summary>Opciones avanzadas</summary>
+        <div class="advanced-body">
+          <label class="check-row">
+            <input type="checkbox" id="use-manual-date" />
+            <span>Elegir fecha de inicio manual</span>
+          </label>
+          <div id="manual-date-wrap" class="field" hidden>
+            <input type="date" id="manual-date" />
+            <small id="manual-date-hint"></small>
+          </div>
+          <button id="download" class="secondary">Descargar paquete (pruebas)</button>
+        </div>
+      </details>
+    </div>
+
+    <div id="notice" role="status" hidden></div>
+
     <section id="run" hidden>
       <h2 id="run-title"></h2>
+
+      <div id="progress-wrap" hidden>
+        <div id="progress-label"></div>
+        <progress id="progress-bar" max="100" value="0"></progress>
+        <button id="cancel" class="danger">Cancelar</button>
+      </div>
+
+      <div id="preview-card" class="card" hidden>
+        <strong style="display:block; margin-bottom:2px;">Resumen listo para aplicar</strong>
+        <div id="preview-counts" class="counts"></div>
+        <div class="actions-inline">
+          <button id="confirm-apply" class="primary-ok">Confirmar y actualizar cartera</button>
+          <button id="review-link" class="link">Revisar en Financial Hub</button>
+        </div>
+      </div>
+
+      <div id="applied-card" class="card ok" hidden>
+        <strong style="display:block; margin-bottom:4px;">Cartera actualizada correctamente</strong>
+        <button id="open-portfolio" class="primary-ok">Ver cartera en Financial Hub</button>
+      </div>
+
+      <div id="delivered-card" class="card" hidden>
+        <p id="delivered-text" style="color:var(--text); margin-bottom:6px;"></p>
+        <button id="open-delivered" class="secondary">Ir a Financial Hub</button>
+      </div>
+
       <ol id="log" aria-live="polite"></ol>
       <button id="save" hidden>Guardar el paquete</button>
       <button id="report" class="secondary" hidden>Copiar informe para una issue</button>
     </section>
+
     <section id="explore" hidden>
-      <h2>Colaborar</h2>
-      <p>Graba qué llamadas hace esta web, sin tus datos, para añadir o ampliar un bróker.</p>
-      <p id="recording" role="status" hidden></p>
+      <h2>Contribuir / Explorar</h2>
+      <p id="explore-intro">Graba qué rutas de la API usa esta web, sin datos personales, para añadir productos o brókers.</p>
+      <div id="recording" role="status" hidden></div>
+      <ul id="explore-checklist" hidden></ul>
       <button id="record" class="secondary">Empezar a explorar</button>
+      <button id="copy-map" class="secondary" hidden>Copiar informe técnico (sin datos personales)</button>
       <button id="map" class="secondary">Descargar mapa de la API</button>
       <ol id="explore-log" aria-live="polite"></ol>
       <button id="explore-report" class="secondary" hidden>Copiar informe para una issue</button>
     </section>
+
     <script src="popup.js" type="module"></script>
   </body>
 </html>

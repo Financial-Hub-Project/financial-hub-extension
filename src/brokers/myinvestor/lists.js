@@ -32,33 +32,69 @@ globalThis.fhLists = (() => {
     return windows;
   }
 
-  /** The items in order, each key once (the first seen); items without a key are all kept. */
-  function uniqueBy(items, key) {
-    const seen = new Set();
-    return items.filter((item) => {
-      const id = key(item);
-      if (id === undefined || id === null || id === '') return true;
-      if (seen.has(String(id))) return false;
-      seen.add(String(id));
-      return true;
-    });
+  const text = (value) => String(value ?? '');
+
+  /** The version to keep of one order read several times, whatever the order of the reads: the
+   * completed one, else the cancelled one, else the last. `same` fields must agree wherever they
+   * have a value; `same` and `exact` fields must be equal in every completed version. An order both
+   * completed and cancelled, or any other disagreement, is a conflict, never a choice. */
+  function reconcile(versions, same, exact) {
+    const done = versions.filter((item) => item.status === 'COMPLETE');
+    const cancelled = versions.filter((item) => /CANCEL|REJECT/i.test(text(item.status)));
+    const differ = (values) => new Set(values).size > 1;
+    if (
+      (done.length && cancelled.length) ||
+      same.some((field) => differ(versions.map((item) => text(item[field])).filter(Boolean))) ||
+      [...same, ...exact].some((field) => differ(done.map((item) => text(item[field]))))
+    )
+      throw new Error('MyInvestor devolvió datos distintos para una misma referencia de orden.');
+    return done[0] ?? cancelled[0] ?? versions.at(-1);
   }
 
-  /** A list read window by window over [from, to], each item once by `key`. */
-  async function readWindows({ from, to, read, key, days }) {
-    const all = [];
-    for (const [start, end] of dateWindows(from, to, days)) all.push(...(await read(start, end)));
-    return uniqueBy(all, key);
+  /** A list read window by window over [from, to], each item once by `key` (see `reconcile`). */
+  async function readWindows({ from, to, read, key, days, same = [], exact = [], signal }) {
+    const byKey = new Map();
+    for (const [start, end] of dateWindows(from, to, days)) {
+      if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
+      for (const item of await read(start, end)) {
+        const id = text(key(item));
+        if (!id) throw new Error('MyInvestor devolvió una orden sin referencia.');
+        if (!byKey.has(id)) byKey.set(id, []);
+        byKey.get(id).push(item);
+      }
+    }
+    return [...byKey.values()].map((versions) => reconcile(versions, same, exact));
+  }
+
+  /** `data` as a list with no empty items. A missing list is not an empty one: it fails. */
+  function requireList(data) {
+    if (data === null || data === undefined) throw new Error('MyInvestor devolvió una respuesta vacía en lugar de una lista.');
+    if (!Array.isArray(data)) {
+      // Only plain field names: a key could be an id, and the message reaches public reports.
+      const names = Object.keys(data).filter((name) => /^[A-Za-z_]+$/.test(name));
+      throw new Error(`MyInvestor devolvió una lista con otra forma (${names.join(', ')}).`);
+    }
+    if (data.some((item) => item === null || item === undefined))
+      throw new Error('MyInvestor devolvió una lista con elementos vacíos.');
+    return data;
   }
 
   /** The list of a response: MyInvestor wraps it in `payload.data`. */
-  function listOf(body) {
-    const data = body && body.payload ? body.payload.data : body;
-    if (data === null || data === undefined) return [];
-    if (!Array.isArray(data))
-      throw new Error(`MyInvestor devolvió una lista con otra forma (${Object.keys(data).join(', ')}).`);
-    return data;
+  const listOf = (body) => requireList(isObject(body) && 'payload' in body ? body.payload?.data : body);
+
+  /** A paging value of the expected type, or undefined. Numbers may come as text; one that is not
+   * a whole count fails the read. */
+  function signal(key, value, type) {
+    if (value == null || (key === 'page' && isObject(value))) return undefined;
+    if (type !== 'number') return typeof value === type ? value : undefined;
+    const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+    if (!Number.isSafeInteger(number) || number < 0)
+      throw new Error(`MyInvestor devolvió un número de paginación no válido (${key}).`);
+    return number;
   }
+
+  const contradiction = (signals) =>
+    new Error(`MyInvestor devolvió una lista cuya paginación se contradice (${signals.join(', ')}).`);
 
   /** The paging fields of a response (the body, its payload and its data, and their paging
    * objects), with the names of the ones found: only names ever reach an error or a report. */
@@ -71,61 +107,113 @@ globalThis.fhLists = (() => {
       }
     const found = { signals: [] };
     for (const [name, { keys, type }] of Object.entries(SIGNALS))
-      search: for (const place of places)
-        for (const key of keys)
-          if (typeof place[key] === type) {
-            found[name] = place[key];
-            found.signals.push(key);
+      for (const place of places)
+        for (const key of keys) {
+          const value = signal(key, place[key], type);
+          if (value === undefined) continue;
+          if (!found.signals.includes(key)) found.signals.push(key);
+          if (found[name] === undefined) {
+            found[name] = value;
             if (name === 'page') found.pageKey = key;
-            break search;
-          }
+          } else if (name !== 'page' && found[name] !== value) throw contradiction(found.signals);
+        }
     return found;
   }
 
-  /** Whether a response says more items follow after `read` of them (first page index `base`). */
-  function hasMore(info, read, base) {
-    if (typeof info.more === 'boolean') return info.more;
-    if (typeof info.last === 'boolean') return !info.last;
-    if (typeof info.total === 'number') return read < info.total;
-    if (typeof info.pages === 'number' && typeof info.page === 'number') return info.page - base + 1 < info.pages;
-    return false;
+  /** Whether more items follow after `items` read in `pages` pages: true, false, or undefined when
+   * the response does not say. Every field that speaks must agree. */
+  function hasMore(info, items, pages) {
+    const says = [];
+    if (info.more !== undefined) says.push(info.more);
+    if (info.last !== undefined) says.push(!info.last);
+    if (info.total !== undefined) says.push(items < info.total);
+    if (info.pages !== undefined) says.push(pages < info.pages);
+    if (new Set(says).size > 1 || items > info.total || (items && pages > info.pages)) throw contradiction(info.signals);
+    return says[0];
+  }
+
+  /** The paging of a first response, which must be the first page (numbered from 0 or 1). */
+  function firstPaging(body) {
+    const info = paging(body);
+    if (info.page > 1) throw contradiction(info.signals);
+    return info;
   }
 
   /**
    * Every item of a list endpoint. `read(page)` fetches one response body: `page` is null for the
    * first request, then `{ key, value }` for the query parameter of the next page. A page is
    * followed only when the response names its page and confirms the one asked for; any other
-   * "there is more" fails the read, so a list is never returned half-read.
+   * "there is more" fails the read, so a list is never returned half-read. `key` identifies an
+   * item: one that comes twice, in one page or in two, means another may be missing.
    */
-  async function readPages(read) {
-    let body = await read(null);
-    const all = [...listOf(body)];
-    let info = paging(body);
-    const base = info.page ?? 0;
-    for (let count = 1; hasMore(info, all.length, base); count++) {
+  async function readPages(read, key = (item) => JSON.stringify(item), signal = null) {
+    if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
+    const body = await read(null);
+    const all = [];
+    const seen = new Set();
+    const add = (page) => {
+      for (const item of page) {
+        const id = text(key(item));
+        if (id && seen.has(id))
+          throw new Error('MyInvestor repitió elementos en una lista. Vuelve a intentarlo.');
+        seen.add(id);
+        all.push(item);
+      }
+    };
+    add(listOf(body));
+    let info = firstPaging(body);
+    let more = hasMore(info, all.length, 1);
+    for (let count = 1; more; count++) {
+      if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
       if (typeof info.page !== 'number' || count >= MAX_PAGES)
         throw new Error(
           `MyInvestor devolvió una lista con más páginas que la extensión no sabe pedir (${info.signals.join(', ')}).`,
         );
       const next = info.page + 1;
-      body = await read({ key: info.pageKey, value: next });
-      const page = listOf(body);
-      info = paging(body);
-      if (info.page !== next)
-        throw new Error(`MyInvestor no devolvió la página ${next} de una lista (${info.signals.join(', ')}).`);
-      all.push(...page);
+      const nextBody = await read({ key: info.pageKey, value: next });
+      const page = listOf(nextBody);
+      const current = paging(nextBody);
+      if (current.page !== next)
+        throw new Error(`MyInvestor no devolvió la página ${next} de una lista (${current.signals.join(', ')}).`);
+      for (const name of ['total', 'pages']) {
+        if (info[name] !== undefined && current[name] !== undefined && info[name] !== current[name])
+          throw contradiction(current.signals);
+        current[name] ??= info[name];
+      }
+      add(page);
+      info = current;
+      more = hasMore(info, all.length, count + 1);
+      if (more === undefined)
+        throw new Error(`MyInvestor no confirmó si una lista tiene más páginas (${info.signals.join(', ')}).`);
+      if (more && !page.length)
+        throw new Error(`MyInvestor devolvió una página vacía a mitad de una lista (${info.signals.join(', ')}).`);
     }
     return all;
   }
 
   /** Fails when a response read in one request (the signed cash movements) says it has more. */
   function checkComplete(body, count) {
-    const info = paging(body);
-    if (hasMore(info, count, info.page ?? 0))
+    const info = firstPaging(body);
+    if (hasMore(info, count, 1))
       throw new Error(
         `MyInvestor devolvió los movimientos en varias páginas y la extensión aún no las recorre (${info.signals.join(', ')}).`,
       );
   }
 
-  return { dateWindows, uniqueBy, readWindows, readPages, checkComplete };
+  /** Validates the account lists before reading orders or movements. Version 2 groups multiple
+   * securities and cash accounts separately under `accounts[]`, so multiple accounts are allowed;
+   * empty lists, missing identifiers, invalid currencies or duplicated account ids still fail. */
+  function checkAccounts(securities, cash) {
+    if (!securities.length && !cash.length) throw new Error('MyInvestor no devolvió ninguna cuenta.');
+    if (!securities.every((item) => item.accountId) || !cash.every((item) => item.accountUuid))
+      throw new Error('MyInvestor devolvió una cuenta sin identificador.');
+    if (!cash.every((item) => /^[A-Z]{3}$/.test(item.currency)))
+      throw new Error('MyInvestor devolvió una cuenta de efectivo sin divisa.');
+    const distinctSec = new Set(securities.map((item) => String(item.accountId))).size === securities.length;
+    const distinctCash = new Set(cash.map((item) => String(item.accountUuid))).size === cash.length;
+    if (!distinctSec || !distinctCash)
+      throw new Error('MyInvestor devolvió cuentas duplicadas con el mismo identificador.');
+  }
+
+  return { dateWindows, readWindows, readPages, requireList, checkComplete, checkAccounts };
 })();

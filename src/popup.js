@@ -1,13 +1,11 @@
-// The popup: picks the mode and the dates, asks the service worker to start a read in the
-// broker's tab and shows how it goes. The read does not depend on this window: it can close at any
-// moment (to approve a signature on the phone, say) and, reopened, shows the progress, the error
-// or the bundle waiting to be saved, all kept by the service worker (background.js). Its
-// contribution tools record an unknown broker's API and copy a failure report, both without the
-// user's values.
+// The popup: shows Financial Hub connection status, picks update vs new mode (with smart date
+// range from Financial Hub coverage or 14-day local overlap), tracks granular progress with
+// cancel support, confirms clean imports inline without leaving the broker tab, and offers a
+// guided Explore checklist for contributing new products or brokers without personal data.
 
 import { BROKERS, brokerForUrl } from './brokers.js';
-import { readRecording, startRecording } from './explorer.js';
-import { gapAfter, OVERLAP_DAYS, rangeFor, showDay, todayOf } from './modes.js';
+import { matchExploreChecklist, MYINVESTOR_EXPLORE_CHECKLIST, readRecording, startRecording } from './explorer.js';
+import { DEFAULT_NEW_FROM, gapAfter, OVERLAP_DAYS, rangeFor, showDay, todayOf } from './modes.js';
 import { apiMap, failureReport } from './report.js';
 import { signaturePrompt } from './run.js';
 
@@ -16,19 +14,27 @@ const startButtons = [$('sync'), $('download')];
 const today = todayOf();
 const TITLES = {
   running: 'Lectura en curso',
-  delivered: 'Entregado a Financial Hub',
+  preview: 'Lista para confirmar',
+  applied: 'Cartera actualizada',
+  delivered: 'Enviado a Financial Hub',
   ready: 'Paquete listo',
   saved: 'Paquete descargado',
+  cancelled: 'Lectura cancelada',
   failed: 'La lectura falló',
 };
+
+const manifest = chrome.runtime.getManifest?.();
+if (manifest?.version) $('version').textContent = `v${manifest.version}`;
 
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const broker = brokerForUrl(tab?.url);
 const web = /^https?:/.test(tab?.url ?? '');
-/** The read on screen: this tab's broker's, or else the latest of any broker. */
+
+/** Current UI state. */
+let currentMode = 'update';
 let shown = null;
-/** The `to` day of this broker's last delivery to Financial Hub from this browser. */
 let lastTo = null;
+let fhState = { connected: false, signedIn: false, portfolios: [] };
 
 function line(list, text, kind) {
   const item = document.createElement('li');
@@ -52,53 +58,141 @@ function save(name, text) {
   URL.revokeObjectURL(url);
 }
 
-const selected = (name) => document.querySelector(`input[name=${name}]:checked`).value;
-
-/** The dates of a mode: `since` reads from the «Desde» day, else the recent days. */
-const rangeOf = (mode, since) =>
-  rangeFor({
-    mode,
-    since,
-    from: mode === 'new' ? $('opened').value : since ? $('since').value : '',
-    today,
-    recentDays: broker.recentDays,
-    lastTo,
-  });
-
-/** The mode and the dates picked, or an `error` to show. */
-function picked() {
-  const mode = selected('mode');
-  return { mode, ...rangeOf(mode, mode === 'update' && selected('range') === 'since') };
+function selectedPortfolio() {
+  if (!fhState.connected || !fhState.signedIn || !fhState.portfolios.length) return null;
+  const id = $('portfolio').value;
+  return fhState.portfolios.find((item) => String(item.id) === String(id)) ?? fhState.portfolios[0] ?? null;
 }
 
-/** Shows the options of the mode, where an update starts and whether the broker will ask for a signature. */
+function renderFhHeader() {
+  $('fh-bar').hidden = false;
+  $('fh-bar').className = '';
+  if (fhState.connected && fhState.signedIn) {
+    $('fh-bar').className = 'connected';
+    const count = fhState.portfolios.length;
+    $('fh-status-text').textContent =
+      count === 1
+        ? `Conectado a Financial Hub · ${fhState.portfolios[0].name || '1 cartera detectada'}`
+        : count > 1
+          ? `Conectado a Financial Hub · ${count} carteras detectadas`
+          : 'Conectado a Financial Hub (sin carteras de MyInvestor aún)';
+    $('open-fh').hidden = true;
+  } else if (fhState.connected && !fhState.signedIn) {
+    $('fh-bar').className = 'warn';
+    $('fh-status-text').textContent = 'Inicia sesión en Financial Hub para actualizar en 1 clic';
+    $('open-fh').textContent = 'Ir a Financial Hub';
+    $('open-fh').hidden = false;
+  } else {
+    $('fh-status-text').textContent = 'Abre Financial Hub para actualizar en 1 clic';
+    $('open-fh').textContent = 'Abrir Financial Hub';
+    $('open-fh').hidden = false;
+  }
+}
+
+function populatePortfolios() {
+  const select = $('portfolio');
+  const previous = select.value;
+  select.replaceChildren();
+  const list = fhState.connected && fhState.signedIn ? fhState.portfolios : [];
+  $('portfolio-group').hidden = list.length === 0;
+  for (const portfolio of list) {
+    const option = document.createElement('option');
+    option.value = String(portfolio.id);
+    option.textContent = portfolio.name || `Cartera ${portfolio.id}`;
+    select.append(option);
+  }
+  if (previous && list.some((item) => String(item.id) === previous)) select.value = previous;
+  else if (list.length) select.value = String(list[0].id);
+}
+
+function currentRange() {
+  const manual = $('use-manual-date').checked;
+  const manualValue = $('manual-date').value;
+  const portfolio = selectedPortfolio();
+  const coverageFrom = portfolio?.coverage?.recommendedFrom ?? null;
+  return {
+    mode: currentMode,
+    portfolioId: currentMode === 'update' ? (portfolio?.id ? String(portfolio.id) : null) : null,
+    portfolio,
+    ...rangeFor({
+      mode: currentMode,
+      since: currentMode === 'update' && manual,
+      from: manual ? manualValue : '',
+      today,
+      recentDays: broker.recentDays,
+      lastTo,
+      coverageFrom,
+      defaultNewFrom: broker.launchDate ?? DEFAULT_NEW_FROM,
+    }),
+  };
+}
+
+function setMode(mode) {
+  currentMode = mode === 'new' ? 'new' : 'update';
+  $('tab-update').setAttribute('aria-selected', String(currentMode === 'update'));
+  $('tab-new').setAttribute('aria-selected', String(currentMode === 'new'));
+  $('update-panel').hidden = currentMode !== 'update';
+  $('new-panel').hidden = currentMode !== 'new';
+  refresh();
+}
+
 function refresh() {
-  const { recentDays, name } = broker;
-  const mode = selected('mode');
-  const recent = selected('range') === 'recent';
-  $('update-options').hidden = mode !== 'update';
-  $('new-options').hidden = mode !== 'new';
-  const range = picked();
-  // The recent days stretch back to the week before the last delivery: then they need a signature.
-  const recentRange = rangeOf('update', false);
-  $('recent-label').textContent = recentRange.signature
-    ? `Desde el ${showDay(recentRange.from)}, ${OVERLAP_DAYS} días antes de tu última entrega (con firma)`
-    : `Últimos ${recentDays} días (sin firma)`;
-  const empty = mode === 'update' && !recent && !$('since').value;
-  const unknown = mode === 'update' && recent && !range.error && gapAfter({ lastTo, today });
-  const moved = mode === 'update' && range.overlap?.moved;
-  $('gap').hidden = !(empty || unknown || moved);
-  if (empty)
-    $('gap-text').textContent = `Elige el día «Desde»: el último que ya tiene tu cartera. Se leerá desde ${OVERLAP_DAYS} días antes, para que la actualización solape con lo importado. Lo repetido no se duplica.`;
-  else if (moved) {
-    const edge = range.overlap.source === 'delivery'
-      ? `tu última entrega a Financial Hub desde este navegador (${showDay(range.overlap.edge)})`
-      : `el ${showDay(range.overlap.edge)}`;
-    $('gap-text').textContent = `Se leerá desde el ${showDay(range.from)}: ${OVERLAP_DAYS} días antes de ${edge}, para que la actualización solape con lo que ya tiene tu cartera (traspasos entre fondos y cuentas sin saldo). Lo repetido no se duplica.`;
-  } else if (unknown)
-    $('gap-text').textContent = `Este navegador aún no ha entregado esta cuenta a Financial Hub. Si tu cartera no tiene movimientos de los últimos ${recentDays} días, puede quedar un hueco: elige «Desde» el día de su último movimiento (se leerán ${OVERLAP_DAYS} días antes).`;
-  $('confirmation').hidden = !(range.signature || (mode === 'new' && !range.from));
-  $('confirmation').textContent = `Para leer más de ${recentDays} días, ${name} te pedirá aprobar una firma (norma europea PSD2) en la app de tu móvil. Puedes cerrar esta ventana mientras tanto: la lectura sigue en la pestaña de ${name}.`;
+  if (!broker) return;
+  const manual = $('use-manual-date').checked;
+  $('manual-date-wrap').hidden = !manual;
+  $('manual-date-hint').textContent =
+    currentMode === 'update'
+      ? `Se leerán ${OVERLAP_DAYS} días antes de la fecha elegida para solapar sin duplicados.`
+      : 'Por defecto se lee automáticamente desde el lanzamiento de MyInvestor (01/01/2018).';
+
+  const range = currentRange();
+  $('sync').textContent = currentMode === 'new' ? 'Importar cuenta en Financial Hub' : 'Actualizar cartera';
+
+  if (currentMode === 'update') {
+    const badge = $('range-badge');
+    const note = $('range-note');
+    if (range.error) {
+      badge.className = 'badge warn';
+      badge.textContent = range.error;
+      note.textContent = '';
+    } else if (!range.needsSignature) {
+      badge.className = 'badge ok';
+      badge.textContent = `Desde ${showDay(range.from)} · Sin firma en el móvil`;
+    } else {
+      badge.className = 'badge warn';
+      badge.textContent = `Desde ${showDay(range.from)} · >${broker.recentDays} días · Pedirá firma en la app`;
+    }
+    if (!range.error) {
+      const margin = range.portfolio?.coverage?.marginDays;
+      const unknown = gapAfter({
+        lastTo,
+        coverageFrom: range.portfolio?.coverage?.recommendedFrom,
+        today,
+      });
+      if (range.overlap?.source === 'coverage') {
+        note.textContent = Number.isFinite(margin)
+          ? `Rango calculado por Financial Hub (incluye ${margin} días de margen). Lo ya importado no se duplica.`
+          : 'Rango calculado por Financial Hub según tus últimos datos. Lo ya importado no se duplica.';
+      } else if (range.overlap?.source === 'delivery') {
+        note.textContent = `Incluye ${OVERLAP_DAYS} días antes de tu última actualización (${showDay(range.overlap.edge)}) para cubrir traspasos externos.`;
+      } else if (range.overlap?.source === 'picked') {
+        note.textContent = `Fecha manual: se leerá desde ${showDay(range.from)} (${OVERLAP_DAYS} días antes del ${showDay(range.overlap.edge)}).`;
+      } else if (unknown) {
+        note.textContent = `Leerá los últimos ${broker.recentDays} días. Si llevas más tiempo sin actualizar, abre Financial Hub o elige una fecha en «Opciones avanzadas».`;
+      } else {
+        note.textContent = '';
+      }
+    }
+  } else {
+    const startText = range.from ? showDay(range.from) : showDay(broker.launchDate ?? DEFAULT_NEW_FROM);
+    $('new-range-text').textContent = `Leerá todo el historial automáticamente desde el ${startText} hasta hoy (${showDay(today)}).`;
+  }
+}
+
+function previewCounts(counts = {}) {
+  const added = counts.new ?? counts.inserted ?? counts.newCount ?? counts.added ?? counts.toImport ?? 0;
+  const existing = counts.existing ?? counts.alreadyImported ?? counts.existingCount ?? counts.skipped ?? counts.duplicates ?? 0;
+  return { added: Number(added) || 0, existing: Number(existing) || 0 };
 }
 
 function render(run) {
@@ -107,16 +201,62 @@ function render(run) {
   for (const button of startButtons) button.disabled = running;
   $('run').hidden = !run;
   const name = BROKERS.find((item) => item.id === run?.broker)?.name ?? run?.broker;
+
   // A pending signature goes first, above everything: the read waits for the user's phone.
   const prompt = signaturePrompt(run, name);
   $('signature').hidden = !prompt;
   $('signature-title').textContent = prompt?.title ?? '';
   $('signature-text').textContent = prompt?.text ?? '';
+
   if (!run) return;
   const at = new Date(run.startedAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
   $('run-title').textContent = `${TITLES[run.status] ?? run.status} · ${name} · ${at}`;
+
+  // Progress bar + Cancel button while running.
+  $('progress-wrap').hidden = !running;
+  if (running) {
+    const progress = run.progress;
+    $('progress-label').textContent = progress?.label ?? run.lines.at(-1) ?? 'Iniciando lectura…';
+    if (progress && Number.isFinite(progress.current) && Number.isFinite(progress.total) && progress.total > 0) {
+      $('progress-bar').max = progress.total;
+      $('progress-bar').value = Math.min(progress.current, progress.total);
+    } else {
+      $('progress-bar').removeAttribute('value');
+    }
+    $('cancel').disabled = false;
+  }
+
+  // Inline preview card when clean update is ready to apply.
+  const isPreview = run.status === 'preview' && Boolean(run.preview);
+  $('preview-card').hidden = !isPreview;
+  if (isPreview) {
+    const { added, existing } = previewCounts(run.preview.counts);
+    const warnings = Number(run.preview.warningCount ?? 0);
+    const holder = $('preview-counts');
+    holder.replaceChildren();
+    const chip = (text, cls) => {
+      const span = document.createElement('span');
+      span.className = `badge ${cls}`;
+      span.textContent = text;
+      holder.append(span);
+    };
+    chip(`+${added} ${added === 1 ? 'nuevo' : 'nuevos'}`, 'ok');
+    chip(`${existing} ya importados`, 'neutral');
+    if (warnings > 0) chip(`${warnings} ${warnings === 1 ? 'aviso' : 'avisos'}`, 'warn');
+    $('confirm-apply').disabled = false;
+    $('confirm-apply').textContent = 'Confirmar y actualizar cartera';
+  }
+
+  // Applied confirmation card.
+  $('applied-card').hidden = run.status !== 'applied';
+
+  // Delivered card (when opened in FH for review or fallback).
+  $('delivered-card').hidden = run.status !== 'delivered';
+  if (run.status === 'delivered') {
+    $('delivered-text').textContent = run.lines.at(-1) ?? 'Revisa y confirma la importación en Financial Hub.';
+  }
+
   $('log').replaceChildren();
-  // The line that asks for the signature stands out while the read waits for it.
   run.lines.forEach((text, index) =>
     line($('log'), text, prompt && index === run.lines.length - 1 ? 'signature-line' : undefined),
   );
@@ -134,40 +274,63 @@ async function saveBundle(run) {
 
 async function start(purpose) {
   notice(null);
-  const range = picked();
+  const range = currentRange();
   if (range.error) return notice(range.error);
   for (const button of startButtons) button.disabled = true;
   const answer = await chrome.runtime
-    .sendMessage({ type: 'start', broker: broker.id, tabId: tab.id, purpose, mode: range.mode, from: range.from, to: range.to })
+    .sendMessage({
+      type: 'start',
+      broker: broker.id,
+      tabId: tab.id,
+      purpose,
+      mode: range.mode,
+      from: range.from,
+      to: range.to,
+      portfolioId: range.portfolioId,
+    })
     .catch((error) => ({ ok: false, error: String(error.message ?? error) }));
-  if (answer?.busy) notice('Ya hay una lectura en curso: espera a que termine.', 'warn');
+  if (answer?.busy) notice('Ya hay una lectura en curso: espera a que termine o cancélala.', 'warn');
   else if (!answer?.ok) notice(answer?.error ?? 'No se pudo empezar la lectura.');
   render(answer?.run ?? shown);
 }
 
+// Query Financial Hub bridge status on popup open.
+fhState =
+  (await chrome.runtime
+    .sendMessage({ type: 'fh-status', broker: broker?.id ?? 'myinvestor' })
+    .catch(() => null)) ?? { connected: false, signedIn: false, portfolios: [] };
+fhState.portfolios = Array.isArray(fhState.portfolios) ? fhState.portfolios : [];
+renderFhHeader();
+
+$('open-fh').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'open-fh' }).catch(() => {});
+});
+
 if (broker) {
   $('title').textContent = `Sincronizar ${broker.name}`;
-  $('intro').textContent = broker.supported
-    ? `Lee tus órdenes y movimientos en esta pestaña de ${broker.name} y los lleva a Financial Hub, donde los revisas antes de importarlos.`
-    : `${broker.name} aún no se puede importar en Financial Hub: descarga el paquete para probar el adaptador.`;
-  for (const id of ['since', 'opened']) $(id).max = today;
+  $('intro').hidden = true;
+  $('manual-date').max = today;
   $('controls').hidden = false;
   $('sync').hidden = !broker.supported;
   lastTo = (await chrome.storage.local.get(`lastTo:${broker.id}`))[`lastTo:${broker.id}`] ?? null;
-  for (const input of document.querySelectorAll('#controls input'))
-    for (const type of ['input', 'change']) input.addEventListener(type, refresh);
+  populatePortfolios();
+  $('tab-update').addEventListener('click', () => setMode('update'));
+  $('tab-new').addEventListener('click', () => setMode('new'));
+  $('portfolio').addEventListener('change', refresh);
+  $('use-manual-date').addEventListener('change', refresh);
+  $('manual-date').addEventListener('input', refresh);
+  $('manual-date').addEventListener('change', refresh);
   $('sync').addEventListener('click', () => start('sync'));
-  // "Descargar el paquete" saves the bundle on this computer only, to inspect it or check it with
-  // `bun run validate <file>` while developing an adapter. Nothing is sent anywhere.
   $('download').addEventListener('click', () => start('download'));
   refresh();
+
   // A tab opened before the extension was installed or reloaded has no adapter yet.
   const reachable = await chrome.tabs.sendMessage(tab.id, { type: 'collect-status' }).then(() => true, () => false);
   if (!reachable)
     notice(`Recarga la pestaña de ${broker.name}: la extensión se instaló o se actualizó después de abrirla.`, 'warn');
 } else if (web) {
   $('intro').textContent =
-    'Este bróker aún no está soportado. Puedes ayudar a añadirlo: explora su web y adjunta el mapa a una issue.';
+    'Este bróker aún no está soportado. Puedes ayudar a añadirlo: explora su web y comparte el informe técnico sin datos personales.';
 }
 
 const status = (id) =>
@@ -185,6 +348,47 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+$('cancel').addEventListener('click', async () => {
+  if (!shown) return;
+  $('cancel').disabled = true;
+  const answer = await chrome.runtime
+    .sendMessage({ type: 'cancel', broker: shown.broker, runId: shown.id })
+    .catch(() => null);
+  if (answer?.run) render(answer.run);
+});
+
+$('confirm-apply').addEventListener('click', async () => {
+  if (!shown || shown.status !== 'preview') return;
+  notice(null);
+  $('confirm-apply').disabled = true;
+  $('confirm-apply').textContent = 'Aplicando…';
+  const answer = await chrome.runtime
+    .sendMessage({ type: 'confirm-apply', broker: shown.broker, runId: shown.id })
+    .catch((error) => ({ ok: false, error: String(error?.message ?? error) }));
+  if (!answer?.ok) {
+    notice(answer?.error ?? 'No se pudo aplicar la actualización en Financial Hub.');
+    $('confirm-apply').disabled = false;
+    $('confirm-apply').textContent = 'Confirmar y actualizar cartera';
+    return;
+  }
+  render(answer.run);
+});
+
+$('review-link').addEventListener('click', () => {
+  const path = shown?.preview?.reviewUrl || '/carteras/importar';
+  chrome.runtime.sendMessage({ type: 'open-fh', path }).catch(() => {});
+});
+
+$('open-portfolio').addEventListener('click', () => {
+  const path = shown?.portfolioUrl || '/carteras';
+  chrome.runtime.sendMessage({ type: 'open-fh', path }).catch(() => {});
+});
+
+$('open-delivered').addEventListener('click', () => {
+  const path = shown?.reviewUrl || '/carteras/importar';
+  chrome.runtime.sendMessage({ type: 'open-fh', path }).catch(() => {});
+});
+
 $('save').addEventListener('click', () => shown?.status === 'ready' && saveBundle(shown));
 
 // The failure report carries no values (see report.js): it can go into a public issue.
@@ -194,19 +398,19 @@ $('report').addEventListener('click', async () => {
   notice('Informe copiado. Pégalo en una issue de tipo «Fallo»: no contiene tus datos.', 'ok');
 });
 
-// "Explorar": the contribution tools, which run in this window only.
+// "Explorar / Contribuir": guided checklist + API map without personal values.
 $('explore').hidden = !web;
 let exploreFailure = null;
 
 async function explore(action) {
   const log = $('explore-log');
-  const buttons = [$('record'), $('map')];
+  const buttons = [$('record'), $('copy-map'), $('map')];
   for (const button of buttons) button.disabled = true;
   log.replaceChildren();
   exploreFailure = null;
   $('explore-report').hidden = true;
   try {
-    await action((text) => line(log, text));
+    await action((text, kind) => line(log, text, kind));
   } catch (error) {
     line(log, String(error.message ?? error), 'error');
     exploreFailure = { broker: broker?.id ?? null, step: 'explore', error: error.message };
@@ -220,39 +424,75 @@ async function explore(action) {
 $('explore-report').addEventListener('click', async () => {
   if (!exploreFailure) return;
   await navigator.clipboard.writeText(JSON.stringify(failureReport(exploreFailure), null, 2));
-  line($('explore-log'), 'Informe copiado. Pégalo en una issue de tipo «Fallo»: no contiene tus datos.');
+  line($('explore-log'), 'Informe copiado. Pégalo en una issue de tipo «Fallo»: no contiene tus datos.', 'ok');
 });
 
-/** The calls recorded so far in this tab, or null when it is not being explored. */
-async function recorded() {
+/** The recorded calls so far in this tab (already free of values), or null when not exploring. */
+async function recordedItems() {
   try {
     const [read] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       world: 'MAIN',
       func: readRecording,
     });
-    return Array.isArray(read?.result) ? read.result.length : null;
+    return Array.isArray(read?.result) ? read.result : null;
   } catch {
     return null;
   }
 }
 
-/** The exploration goes on in the page while this window is closed (clicking the page closes it):
- * on reopening, it says so and how many calls it has, and the icon reads REC on that tab. */
-function showRecording(count) {
-  const going = count !== null;
+function renderChecklist(records) {
+  const list = $('explore-checklist');
+  const showForBroker = broker?.id === 'myinvestor' && records !== null;
+  list.hidden = !showForBroker;
+  if (!showForBroker) return;
+  const items = matchExploreChecklist(records, MYINVESTOR_EXPLORE_CHECKLIST);
+  list.replaceChildren();
+  for (const item of items) {
+    const li = document.createElement('li');
+    if (item.done) li.className = 'done';
+    const mark = document.createElement('span');
+    mark.className = 'chk-mark';
+    mark.textContent = item.done ? '✓' : '○';
+    const body = document.createElement('div');
+    body.className = 'chk-body';
+    const title = document.createElement('div');
+    title.className = 'chk-title';
+    const label = document.createElement('span');
+    label.textContent = item.label;
+    const count = document.createElement('span');
+    count.textContent = item.done ? `${item.matched}` : '';
+    title.append(label, count);
+    body.append(title);
+    if (!item.done) {
+      const hint = document.createElement('div');
+      hint.className = 'chk-hint';
+      hint.textContent = item.hint;
+      body.append(hint);
+    }
+    li.append(mark, body);
+    list.append(li);
+  }
+}
+
+/** The exploration goes on in the page while this window is closed: on reopening, it says how
+ * many calls it has, updates the guided checklist, and marks the tab icon with REC. */
+function showRecording(records) {
+  const going = records !== null;
+  const count = going ? records.length : 0;
   $('recording').hidden = !going;
   $('recording').textContent = going
-    ? `Explorando esta pestaña: ${count} ${count === 1 ? 'llamada grabada' : 'llamadas grabadas'}. Esta ventana se cierra al hacer clic en la web, pero la exploración sigue. Navega sin recargar la página y, al acabar, vuelve aquí y pulsa «Descargar mapa de la API».`
+    ? `Explorando esta pestaña: ${count} ${count === 1 ? 'llamada grabada' : 'llamadas grabadas'}. Navega por los apartados sin recargar y vuelve aquí al acabar.`
     : '';
   $('record').textContent = going ? 'Explorando…' : 'Empezar a explorar';
   $('record').disabled = going;
-  // null gives the tab back the global badge (FIRMA while a read waits for a signature).
+  $('copy-map').hidden = !going;
+  renderChecklist(records);
   chrome.action.setBadgeText({ tabId: tab.id, text: going ? 'REC' : null }).catch(() => {});
   if (going) chrome.action.setBadgeBackgroundColor({ tabId: tab.id, color: '#b00020' }).catch(() => {});
 }
 
-if (web) showRecording(await recorded());
+if (web) showRecording(await recordedItems());
 
 $('record').addEventListener('click', () =>
   explore(async () => {
@@ -261,22 +501,30 @@ $('record').addEventListener('click', () =>
       world: 'MAIN',
       func: startRecording,
     });
-    showRecording(await recorded());
+    showRecording(await recordedItems());
+  }),
+);
+
+async function buildApiMap() {
+  const records = await recordedItems();
+  if (!records) throw new Error('Primero pulsa «Empezar a explorar» en esta pestaña.');
+  if (!records.length) throw new Error('Aún no se ha grabado ninguna llamada: navega por la web.');
+  const host = new URL(tab.url).host;
+  return { host, map: apiMap({ host, records }) };
+}
+
+$('copy-map').addEventListener('click', () =>
+  explore(async (log) => {
+    const { map } = await buildApiMap();
+    await navigator.clipboard.writeText(JSON.stringify(map, null, 2));
+    log(`Informe técnico copiado (${map.endpoints.length} rutas, sin datos personales). Pégalo en una issue de mejora o nuevo bróker.`, 'ok');
   }),
 );
 
 $('map').addEventListener('click', () =>
   explore(async (log) => {
-    const [read] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      world: 'MAIN',
-      func: readRecording,
-    });
-    if (!read.result) throw new Error('Primero pulsa «Empezar a explorar» en esta pestaña.');
-    if (!read.result.length) throw new Error('Aún no se ha grabado ninguna llamada: navega por la web.');
-    const host = new URL(tab.url).host;
-    const map = apiMap({ host, records: read.result });
+    const { host, map } = await buildApiMap();
     save(`mapa-api-${host}-${todayOf()}.json`, JSON.stringify(map, null, 2));
-    log(`Mapa descargado: ${map.endpoints.length} rutas. No contiene tus datos; adjúntalo a una issue «Nuevo bróker».`);
+    log(`Mapa descargado: ${map.endpoints.length} rutas. No contiene tus datos; adjúntalo a una issue.`, 'ok');
   }),
 );

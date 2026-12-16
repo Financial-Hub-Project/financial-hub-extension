@@ -109,3 +109,54 @@ export function startRecording() {
 export function readRecording() {
   return window.__fhExplorer ? window.__fhExplorer.records : null;
 }
+
+/** Guided checklist for users contributing MyInvestor multi-product API shapes (no values kept). */
+export const MYINVESTOR_EXPLORE_CHECKLIST = [
+  {
+    id: 'cash',
+    label: 'Cuentas de efectivo / ahorro',
+    hint: 'Abre tus cuentas de efectivo o ahorro y sus movimientos.',
+    patterns: [/cash-accounts/i, /\/account\/api\//i],
+  },
+  {
+    id: 'funds',
+    label: 'Fondos de inversión y órdenes',
+    hint: 'Entra en tus fondos y revisa el historial de órdenes.',
+    patterns: [/securities-accounts/i, /\/orders(?:\/|$|\?)/i],
+  },
+  {
+    id: 'stocks',
+    label: 'Acciones y ETFs',
+    hint: 'Abre tu bróker de acciones/ETFs y el listado de órdenes.',
+    patterns: [/\/broker\//i],
+  },
+  {
+    id: 'managed',
+    label: 'Carteras gestionadas / Roboadvisor',
+    hint: 'Entra en tus carteras gestionadas o indexadas.',
+    patterns: [/managed/i, /roboadvisor/i, /portfolio/i],
+  },
+  {
+    id: 'pension',
+    label: 'Planes de pensiones',
+    hint: 'Abre la sección de planes de pensiones.',
+    patterns: [/pension/i],
+  },
+  {
+    id: 'credit',
+    label: 'Crédito / pignoración / cuentas cotitulares',
+    hint: 'Abre préstamos, pignoración o cuentas cotitulares.',
+    patterns: [/credit/i, /loan/i, /pledge/i, /holder/i],
+  },
+];
+
+/** Evaluates which checklist categories have been observed in recorded API paths (never values). */
+export function matchExploreChecklist(records, categories = MYINVESTOR_EXPLORE_CHECKLIST) {
+  const list = Array.isArray(records) ? records : [];
+  return categories.map((category) => {
+    const matched = list.filter((record) =>
+      category.patterns.some((pattern) => pattern.test(String(record?.path ?? ''))),
+    ).length;
+    return { id: category.id, label: category.label, hint: category.hint, matched, done: matched > 0 };
+  });
+}

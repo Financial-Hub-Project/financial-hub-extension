@@ -16,6 +16,8 @@ export const BROKERS = [
     bundleMessage: 'financial-hub:myinvestor-api-bundle',
     /** Days the broker returns without an extra confirmation (MyInvestor: PSD2 signature). */
     recentDays: 90,
+    /** Default start day for importing a brand-new portfolio without asking the user. */
+    launchDate: '2018-01-01',
     /** Financial Hub can import this bundle today. Otherwise the popup only downloads it. */
     supported: true,
   },
