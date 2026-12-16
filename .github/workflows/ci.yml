@@ -1,9 +1,8 @@
 name: CI
 
 on:
-  # Sin paths-ignore en PR: `hygiene` corre en opened/synchronize/reopened (~7 s en 1 vCPU) y se
-  # omite en `ready_for_review` (mismo HEAD SHA ya comprobado en borrador). Un PR listo solo de docs
-  # sigue emitiendo el check `checks` (lo exige guarded-merge) y ejecuta `bun run scan`.
+  # Sin paths-ignore en PR: un PR solo de docs debe emitir igualmente el check `checks`
+  # (lo exige guarded-merge); el paso Classify scope decide qué ejecutar.
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -18,23 +17,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  # Higiene ligera en 1 vCPU (~7 s): gitleaks sobre líneas añadidas y actionlint condicional con
-  # binarios verificados por SHA-256 en la acción compartida. Se omite en `ready_for_review` porque
-  # el HEAD SHA no cambió respecto al borrador.
-  hygiene:
-    name: Hygiene (gitleaks + actionlint)
-    if: github.event_name == 'pull_request' && github.event.action != 'ready_for_review'
-    runs-on: avrea-ubuntu-24.04-1-vcpu
-    timeout-minutes: 5
-    steps:
-      - id: hygiene
-        name: PR hygiene (gitleaks + actionlint)
-        uses: Financial-Hub-Project/.github/actions/pr-hygiene@efc7c84fc307ad429e589aeff6b047498bc5696c
-
   checks:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: avrea-ubuntu-24.04-1-vcpu
     timeout-minutes: 5
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,29 +36,74 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # Fail-closed: cualquier evento que no sea PR, o un diff que falle, cuenta como código.
+          # Fail-closed: cualquier evento que no sea PR, o un diff que falle, cuenta como código y workflows.
           code_changed=true
+          workflows_changed=true
           if [ "$EVENT_NAME" = "pull_request" ] \
             && changed=$(git diff --no-renames --name-only HEAD^1..HEAD) \
             && [ -n "$changed" ]; then
             code_changed=false
+            workflows_changed=false
             while IFS= read -r file; do
               [ -z "$file" ] && continue
               case "$file" in
+                .github/workflows/*) workflows_changed=true; code_changed=true ;;
+                .github/*) code_changed=true ;;
                 docs/*|*.md) ;;
                 *) code_changed=true ;;
               esac
             done <<< "$changed"
           fi
-          echo "code_changed=$code_changed" | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "code_changed=$code_changed"
+            echo "workflows_changed=$workflows_changed"
+          } | tee -a "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: github.event.pull_request.draft != true
         with:
           bun-version-file: package.json
           no-cache: true
+      # Repo público: no puede consumir Financial-Hub-Project/.github (privado), así que fija binarios
+      # por versión y SHA-256 (sin acciones de terceros ni token, seguro en forks). Se omite en
+      # `ready_for_review` porque el HEAD SHA ya pasó higiene en borrador.
+      # y cacheados en ~/.local/share/fh-pr-hygiene-bin para evitar descargas en cada run.
+      - name: Cache hygiene binaries
+        if: github.event.action != 'ready_for_review'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/fh-pr-hygiene-bin
+          key: fh-pr-hygiene-bin-${{ runner.os }}-${{ runner.arch }}-gitleaks-${{ env.GITLEAKS_VERSION }}-actionlint-${{ env.ACTIONLINT_VERSION }}
+      - name: Secrets in the diff (gitleaks)
+        if: github.event.action != 'ready_for_review'
+        run: |
+          bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"
+          mkdir -p "$bin_dir"
+          if [ ! -x "$bin_dir/gitleaks" ]; then
+            archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+            echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
+            tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+            install -m 0755 "$RUNNER_TEMP/gitleaks" "$bin_dir/gitleaks"
+          fi
+          # Escanea únicamente las líneas añadidas de HEAD^1..HEAD: retirar un secreto nunca bloquea el PR.
+          "$bin_dir/gitleaks" git --no-banner --redact --log-opts="-m --first-parent HEAD^1..HEAD" .
+      - name: Workflow lint (actionlint)
+        if: github.event.action != 'ready_for_review' && steps.scope.outputs.workflows_changed == 'true'
+        run: |
+          bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"
+          mkdir -p "$bin_dir"
+          if [ ! -x "$bin_dir/actionlint" ]; then
+            archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+            echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
+            tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
+            install -m 0755 "$RUNNER_TEMP/actionlint" "$bin_dir/actionlint"
+          fi
+          "$bin_dir/actionlint" -color
       - name: Check, test and scan
-        if: steps.scope.outputs.code_changed == 'true'
+        if: steps.scope.outputs.code_changed == 'true' && github.event.pull_request.draft != true
         run: bun run check && bun test && bun run scan
       # scan recorre todos los ficheros versionados (docs incluidos), así que también corre en PR solo de docs.
       - name: No personal data in the repository (docs-only)
-        if: steps.scope.outputs.code_changed != 'true'
+        if: steps.scope.outputs.code_changed != 'true' && github.event.pull_request.draft != true
         run: bun run scan
