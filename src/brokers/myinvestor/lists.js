@@ -52,15 +52,17 @@ globalThis.fhLists = (() => {
   }
 
   /** A list read window by window over [from, to], each item once by `key` (see `reconcile`). */
-  async function readWindows({ from, to, read, key, days, same = [], exact = [] }) {
+  async function readWindows({ from, to, read, key, days, same = [], exact = [], signal }) {
     const byKey = new Map();
-    for (const [start, end] of dateWindows(from, to, days))
+    for (const [start, end] of dateWindows(from, to, days)) {
+      if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
       for (const item of await read(start, end)) {
         const id = text(key(item));
         if (!id) throw new Error('MyInvestor devolvió una orden sin referencia.');
         if (!byKey.has(id)) byKey.set(id, []);
         byKey.get(id).push(item);
       }
+    }
     return [...byKey.values()].map((versions) => reconcile(versions, same, exact));
   }
 
@@ -144,7 +146,8 @@ globalThis.fhLists = (() => {
    * "there is more" fails the read, so a list is never returned half-read. `key` identifies an
    * item: one that comes twice, in one page or in two, means another may be missing.
    */
-  async function readPages(read, key = (item) => JSON.stringify(item)) {
+  async function readPages(read, key = (item) => JSON.stringify(item), signal = null) {
+    if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
     const body = await read(null);
     const all = [];
     const seen = new Set();
@@ -161,6 +164,7 @@ globalThis.fhLists = (() => {
     let info = firstPaging(body);
     let more = hasMore(info, all.length, 1);
     for (let count = 1; more; count++) {
+      if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
       if (typeof info.page !== 'number' || count >= MAX_PAGES)
         throw new Error(
           `MyInvestor devolvió una lista con más páginas que la extensión no sabe pedir (${info.signals.join(', ')}).`,
@@ -196,19 +200,19 @@ globalThis.fhLists = (() => {
       );
   }
 
-  /** Fails when the accounts cannot be told apart in the bundle: version 1 carries no account, so
-   * two securities accounts, or two cash accounts in one currency, would be mixed into one. */
+  /** Validates the account lists before reading orders or movements. Version 2 groups multiple
+   * securities and cash accounts separately under `accounts[]`, so multiple accounts are allowed;
+   * empty lists, missing identifiers, invalid currencies or duplicated account ids still fail. */
   function checkAccounts(securities, cash) {
     if (!securities.length && !cash.length) throw new Error('MyInvestor no devolvió ninguna cuenta.');
     if (!securities.every((item) => item.accountId) || !cash.every((item) => item.accountUuid))
       throw new Error('MyInvestor devolvió una cuenta sin identificador.');
     if (!cash.every((item) => /^[A-Z]{3}$/.test(item.currency)))
       throw new Error('MyInvestor devolvió una cuenta de efectivo sin divisa.');
-    const distinct = (field) => new Set(cash.map((item) => item[field])).size === cash.length;
-    if (securities.length > 1 || !distinct('currency') || !distinct('accountUuid'))
-      throw new Error(
-        'MyInvestor devolvió varias cuentas de valores o de efectivo en la misma divisa y la extensión aún no puede separarlas. Importa cada cuenta con sus ficheros de Inversis.',
-      );
+    const distinctSec = new Set(securities.map((item) => String(item.accountId))).size === securities.length;
+    const distinctCash = new Set(cash.map((item) => String(item.accountUuid))).size === cash.length;
+    if (!distinctSec || !distinctCash)
+      throw new Error('MyInvestor devolvió cuentas duplicadas con el mismo identificador.');
   }
 
   return { dateWindows, readWindows, readPages, requireList, checkComplete, checkAccounts };

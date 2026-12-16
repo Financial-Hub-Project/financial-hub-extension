@@ -6,7 +6,7 @@ import { validateBundle } from './validate.js';
 
 /** Keys whose values are the broker's fixed labels, never the user's data. */
 const LABEL_KEYS = new Set([
-  'format', 'version', 'status', 'operationType', 'operation', 'market', 'marketId', 'flowType',
+  'format', 'version', 'kind', 'status', 'operationType', 'operation', 'market', 'marketId', 'flowType',
   'currency', 'instrumentCurrency', 'orderTypeName', 'operationClass',
 ]);
 const MAX_LABELS = 40;
@@ -66,6 +66,20 @@ export function bundleReport(text) {
         (sum, item) => sum + (Array.isArray(item?.flows) ? item.flows.length : 1),
         0,
       );
+  if (bundle?.version === 2 && Array.isArray(bundle.accounts)) {
+    counts.fundOrders = bundle.accounts.reduce((sum, acc) => sum + (Array.isArray(acc?.fundOrders) ? acc.fundOrders.length : 0), 0);
+    counts.stockOrders = bundle.accounts.reduce((sum, acc) => sum + (Array.isArray(acc?.stockOrders) ? acc.stockOrders.length : 0), 0);
+    counts.cash = bundle.accounts.reduce(
+      (sum, acc) =>
+        sum +
+        (Array.isArray(acc?.cash)
+          ? acc.cash.reduce((inner, item) => inner + (Array.isArray(item?.flows) ? item.flows.length : 0), 0)
+          : 0),
+      0,
+    );
+    const positions = bundle.accounts.reduce((sum, acc) => sum + (Array.isArray(acc?.positions) ? acc.positions.length : 0), 0);
+    if (positions > 0) counts.positions = positions;
+  }
   return {
     format: bundle?.format,
     version: bundle?.version,

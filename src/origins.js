@@ -25,6 +25,30 @@ export function allowedOrigin(value) {
 /** The import origin for a stored setting: the setting when it is allowed, otherwise Financial Hub. */
 export const importOrigin = (setting) => (allowedOrigin(setting) ? setting : DEFAULT_ORIGIN);
 
+/** Chrome tabs.query match pattern for an allowed origin (Chrome forbids ports in match patterns). */
+export function originMatchPattern(origin) {
+  const url = parsed(origin);
+  if (!url || !allowedOrigin(origin)) return `${DEFAULT_ORIGIN}/*`;
+  return `${url.protocol}//${url.hostname}/*`;
+}
+
+/** Whether a URL belongs to the exact allowed origin (including port on localhost). */
+export function sameOrigin(urlString, origin) {
+  const url = parsed(urlString);
+  return Boolean(url && url.origin === origin);
+}
+
+/** Resolves a path or URL on `origin`; rejects anything that would navigate away from `origin`. */
+export function originUrl(origin, path = '/carteras') {
+  try {
+    const candidate = new URL(typeof path === 'string' && path ? path : '/carteras', origin);
+    if (candidate.origin === origin) return candidate.href;
+  } catch {
+    // Fall back to /carteras on the configured origin.
+  }
+  return new URL('/carteras', origin).href;
+}
+
 /** Whether a message comes from the top frame of the import page at that origin. */
 export function fromImportPage(sender, origin) {
   if (!sender?.tab || sender.frameId !== 0) return false;

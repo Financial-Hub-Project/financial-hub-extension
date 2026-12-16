@@ -1,8 +1,10 @@
 // The state of one read of a broker account, kept by the service worker in session storage so the
 // popup can close and reopen at any moment. Pure transitions; background.js stores them.
 //
-//   running ──▶ delivered                 (sync: the bundle went to Financial Hub)
-//      │   └──▶ ready ──▶ saved          (download: the popup saved the bundle)
+//   running ──▶ preview ──▶ applied       (sync via FH bridge: inline confirm & apply)
+//      │   ├──▶ delivered                 (sync via FH review page or fallback import page)
+//      │   ├──▶ ready ──▶ saved           (download: the popup saved the bundle)
+//      │   ├──▶ cancelled                 (user cancelled the read)
 //      └──────▶ failed                    (with a failure report without values)
 //
 // Only a bundle that passed `validateBundle` is ever kept (in `ready`, until the popup saves it).
@@ -13,10 +15,29 @@ const MAX_LINES = 40;
 const MAX_TEXT = 300;
 
 /** Starts a read unless one is already running (the caller checks first that it is still alive). */
-export function begin(current, { id, broker, tabId, purpose, mode, range }, now) {
+export function begin(current, { id, broker, tabId, purpose, mode, range, portfolioId = null }, now) {
   if (current?.status === 'running') return { busy: true, run: current };
   return {
-    run: { id, broker, tabId, purpose, mode, range, status: 'running', awaitingSignature: false, lines: [], error: null, report: null, startedAt: now, updatedAt: now },
+    run: {
+      id,
+      broker,
+      tabId,
+      purpose,
+      mode,
+      range,
+      portfolioId,
+      status: 'running',
+      awaitingSignature: false,
+      progress: null,
+      preview: null,
+      portfolioUrl: null,
+      reviewUrl: null,
+      lines: [],
+      error: null,
+      report: null,
+      startedAt: now,
+      updatedAt: now,
+    },
   };
 }
 
@@ -26,12 +47,29 @@ const owns = (run, message, tabId) =>
 
 const withLine = (run, line) => [...run.lines, String(line).slice(0, MAX_TEXT)].slice(-MAX_LINES);
 
+const withReplacedLine = (run, line) =>
+  run.lines.length ? [...run.lines.slice(0, -1), String(line).slice(0, MAX_TEXT)] : withLine(run, line);
+
 /** A progress line of the adapter, or null when it is not for the read in progress. A line with
  * `signature` says the broker waits for the user to approve a signature in its app; any other
  * line means that step is over. */
 export function progressed(run, message, tabId, now) {
   if (!owns(run, message, tabId) || typeof message.line !== 'string') return null;
-  return { ...run, awaitingSignature: message.signature === true, lines: withLine(run, message.line), updatedAt: now };
+  const phase = typeof message.phase === 'string' ? message.phase : null;
+  const replace = message.replace === true && phase && run.progress?.phase === phase && run.lines.length > 0;
+  const progress = {
+    phase,
+    current: Number.isFinite(message.current) ? message.current : null,
+    total: Number.isFinite(message.total) ? message.total : null,
+    label: String(message.line).slice(0, MAX_TEXT),
+  };
+  return {
+    ...run,
+    awaitingSignature: message.signature === true,
+    progress,
+    lines: replace ? withReplacedLine(run, message.line) : withLine(run, message.line),
+    updatedAt: now,
+  };
 }
 
 /** What the popup says while the read waits for the user to approve a
@@ -46,8 +84,62 @@ export function signaturePrompt(run, name) {
 }
 
 export function failed(run, error, now) {
+  const { bundle, preview, ...rest } = run;
+  return { ...rest, status: 'failed', awaitingSignature: false, preview: null, error: String(error).slice(0, MAX_TEXT), updatedAt: now };
+}
+
+export function cancelled(run, now) {
+  const { bundle, preview, ...rest } = run;
+  return {
+    ...rest,
+    status: 'cancelled',
+    awaitingSignature: false,
+    preview: null,
+    error: null,
+    lines: withLine(run, 'Lectura cancelada.'),
+    updatedAt: now,
+  };
+}
+
+/** Transitions a synced read into inline preview waiting for user confirmation in the popup. */
+export function previewed(run, preview, now) {
   const { bundle, ...rest } = run;
-  return { ...rest, status: 'failed', awaitingSignature: false, error: String(error).slice(0, MAX_TEXT), updatedAt: now };
+  return {
+    ...rest,
+    status: 'preview',
+    awaitingSignature: false,
+    preview,
+    reviewUrl: preview?.reviewUrl ?? null,
+    lines: withLine(run, 'Vista previa lista para confirmar en la extensión.'),
+    updatedAt: now,
+  };
+}
+
+/** Transitions a previewed read into applied once Financial Hub confirms the import. */
+export function applied(run, { portfolioUrl = '/carteras' }, now) {
+  const { bundle, ...rest } = run;
+  return {
+    ...rest,
+    status: 'applied',
+    awaitingSignature: false,
+    portfolioUrl,
+    lines: withLine(run, 'Cartera actualizada en Financial Hub.'),
+    updatedAt: now,
+  };
+}
+
+/** Transitions a synced read that was handed off to Financial Hub's review page. */
+export function delivered(run, { reviewUrl = null, line = null } = {}, now) {
+  const { bundle, preview, ...rest } = run;
+  return {
+    ...rest,
+    status: 'delivered',
+    awaitingSignature: false,
+    preview: null,
+    reviewUrl,
+    lines: line ? withLine(run, line) : run.lines,
+    updatedAt: now,
+  };
 }
 
 /**
@@ -61,6 +153,7 @@ export function settle(current, message, tabId, now) {
   const lines = Array.isArray(message.lines) ? message.lines.filter((line) => typeof line === 'string') : null;
   const settled = { ...current, awaitingSignature: false };
   const run = lines ? { ...settled, lines: lines.map((line) => line.slice(0, MAX_TEXT)).slice(-MAX_LINES) } : settled;
+  if (message.cancelled === true) return { run: cancelled(run, now), cancelled: true };
   if (!message.ok) {
     const error = typeof message.error === 'string' ? message.error : 'No se pudo leer la cuenta.';
     return { run: failed(run, error, now), failure: { error } };
@@ -78,7 +171,11 @@ export function settle(current, message, tabId, now) {
     run.mode === 'new'
       ? 'Abierto Financial Hub: crea la cartera nueva y revisa la vista previa.'
       : 'Abierto Financial Hub: elige la cartera que actualizas y revisa la vista previa.';
-  return { run: { ...run, status: 'delivered', lines: withLine(run, line), updatedAt: now }, deliver: message.bundle };
+  return {
+    base: run,
+    run: { ...run, status: 'delivered', lines: withLine(run, line), updatedAt: now },
+    deliver: message.bundle,
+  };
 }
 
 /** The popup saved the bundle of a finished download: it is no longer kept. */
