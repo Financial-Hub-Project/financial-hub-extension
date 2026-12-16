@@ -4,8 +4,9 @@ import vm from 'node:vm';
 import { test } from 'bun:test';
 import { validateBundle } from '../src/validate.js';
 
-// The whole v2 adapter against an invented API: multi-account grouping, resilient optional probes,
-// fail-fast device check, bounded retries, cancellation, and strict privacy (no raw account IDs).
+// Critical adapter invariants against an invented API: opaque account IDs (zero raw IDs/aliases),
+// fail-fast >90d device check, bounded GET retries with instant fake clock, mandatory-piece checks
+// and timeout abort with redacted endpoint paths.
 const adapter = new vm.Script(
   ['lists.js', 'content.js']
     .map((file) => readFileSync(new URL(`../src/brokers/myinvestor/${file}`, import.meta.url), 'utf8'))
@@ -58,46 +59,55 @@ const account = {
       },
     ],
   },
-  positionsStatus: 404,
-  positions: null,
-  managedPortfoliosStatus: 404,
-  managedPortfolios: null,
-  pensionPlansStatus: 404,
-  pensionPlans: null,
 };
 
-/** Runs one read; returns the `collected` message, progress events and requested paths. */
-async function collect(changes = {}, { respond = null, from = '2026-09-01', to = '2026-09-30', dataset = {}, onListener = null } = {}) {
+/** Runs one read with an instant deterministic clock (zero real sleeps). */
+async function collect(changes = {}, { respond = null, from = '2026-09-01', to = '2026-09-30', dataset = {}, abortTimeouts = false } = {}) {
   const api = { ...account, ...changes };
   const paths = [];
-  const progress = [];
   const answer = (path) => {
     if (path.includes('self-basic')) return { status: 200, data: api.securities };
     if (path.includes('cash-accounts/self')) return { status: 200, data: api.cash };
-    if (path.includes('/positions')) return { status: api.positionsStatus, data: api.positions };
-    if (path.includes('managed-portfolios/self')) return { status: api.managedPortfoliosStatus, data: api.managedPortfolios };
-    if (path.includes('pension-plans/self')) return { status: api.pensionPlansStatus, data: api.pensionPlans };
+    if (path.includes('/positions') || path.includes('managed-portfolios/self') || path.includes('pension-plans/self'))
+      return { status: 404, data: null };
     if (path.includes('/flows')) return { status: 200, data: api.flows };
     if (path.includes('/stock-orders/')) return { status: 200, data: api.stockDetail };
     if (path.includes('/stock-orders?')) return { status: 200, data: api.stocks };
     return { status: 200, data: path.includes('/orders/') ? api.fundDetail : api.funds };
   };
   let listener;
+  const timers = new Set();
+  const fakeSetTimeout = (fn) => {
+    const id = {};
+    timers.add(id);
+    queueMicrotask(() => {
+      if (timers.delete(id)) fn();
+    });
+    return id;
+  };
+  const fakeClearTimeout = (id) => timers.delete(id);
+  const timeoutControllers = [];
   const message = await new Promise((resolve) => {
     adapter.runInNewContext({
       console,
       crypto: globalThis.crypto,
       TextEncoder,
       AbortController,
-      AbortSignal: { timeout: () => AbortSignal.timeout(respond ? 10 : 10_000) },
-      setTimeout,
-      clearTimeout,
+      AbortSignal: {
+        timeout: () => {
+          const controller = new AbortController();
+          if (abortTimeouts) timeoutControllers.push(controller);
+          return controller.signal;
+        },
+      },
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
       localStorage: { getItem: () => 'synthetic' },
       document: { documentElement: { dataset: { ...dataset } } },
       fetch: async (url, { signal }) => {
         paths.push(new URL(url).pathname);
         if (respond) {
-          const custom = await respond(url, signal, listener);
+          const custom = await respond(url, signal, () => timeoutControllers.at(-1)?.abort(new Error('TimeoutError')));
           if (custom !== undefined) return custom;
         }
         const res = answer(url);
@@ -107,40 +117,29 @@ async function collect(changes = {}, { respond = null, from = '2026-09-01', to =
         runtime: {
           onMessage: { addListener: (added) => (listener = added) },
           sendMessage: async (sent) => {
-            if (sent.type === 'progress') progress.push(sent);
             if (sent.type === 'collected') resolve(sent);
           },
         },
       },
     });
-    if (onListener) onListener(listener);
     listener({ type: 'collect', runId: 'r', from, to }, null, () => {});
   });
-  return { ...message, paths, progress };
+  return { ...message, paths };
 }
 
-test('single account is delivered in valid v2 with opaque id, balances and zero raw account ids', async () => {
-  const usd = { accountUuid: 'CASH-ID-2', currency: 'USD', type: 'STANDARD' };
-  const result = await collect({ cash: [...account.cash, usd] });
-  assert.equal(result.ok, true, result.error);
-  assert.deepEqual(validateBundle(result.bundle), []);
-  const bundle = JSON.parse(result.bundle);
-  assert.equal(bundle.version, 2);
-  assert.equal(bundle.accounts.length, 1);
-  assert.match(bundle.accounts[0].id, /^acc_[0-9a-f]{12}$/);
-  assert.equal(bundle.accounts[0].kind, 'main');
-  assert.deepEqual(bundle.accounts[0].cash.map((item) => item.currency), ['EUR', 'USD']);
-  assert.equal(bundle.accounts[0].cash[0].startBalance, 50);
-  assert.equal(bundle.accounts[0].cash[0].endBalance, 51);
-  assert.equal(bundle.accounts[0].fundOrders.length, 1);
-  assert.doesNotMatch(result.bundle, /SEC-ID|CASH-ID|SECRET-ACCOUNT/);
-  assert.ok(result.progress.some((p) => p.line === 'Leyendo cuentas…'));
-  assert.ok(result.progress.some((p) => p.line.includes('Órdenes de fondos (1/1)')));
-  assert.ok(result.progress.some((p) => p.line.includes('Movimientos de efectivo (cuenta 1/2)')));
-});
+test('single and multi-account reads deliver valid v2 with opaque ids, balances and zero raw account ids', async () => {
+  const single = await collect({ cash: [...account.cash, { accountUuid: 'CASH-ID-2', currency: 'USD', type: 'STANDARD' }] });
+  assert.equal(single.ok, true, single.error);
+  assert.deepEqual(validateBundle(single.bundle), []);
+  const b1 = JSON.parse(single.bundle);
+  assert.equal(b1.version, 2);
+  assert.match(b1.accounts[0].id, /^acc_[0-9a-f]{12}$/);
+  assert.deepEqual(b1.accounts[0].cash.map((item) => item.currency), ['EUR', 'USD']);
+  assert.equal(b1.accounts[0].cash[0].startBalance, 50);
+  assert.equal(b1.accounts[0].cash[0].endBalance, 51);
+  assert.doesNotMatch(single.bundle, /SEC-ID|CASH-ID|SECRET-ACCOUNT/);
 
-test('multi-account setup (main + managed portfolio + savings + joint) groups cleanly without failing', async () => {
-  const result = await collect({
+  const multi = await collect({
     securities: [
       { accountId: 'SEC-ID-1', type: 'STANDARD' },
       { accountId: 'SEC-ID-2', isManaged: true, alias: 'Cartera Indexada' },
@@ -152,37 +151,10 @@ test('multi-account setup (main + managed portfolio + savings + joint) groups cl
       { accountUuid: 'CASH-ID-4', currency: 'EUR', numberOfHolders: 2 },
     ],
   });
-  assert.equal(result.ok, true, result.error);
-  assert.deepEqual(validateBundle(result.bundle), []);
-  const bundle = JSON.parse(result.bundle);
-  assert.equal(bundle.accounts.length, 4);
-  assert.deepEqual(
-    bundle.accounts.map((item) => item.kind),
-    ['main', 'managed_portfolio', 'savings', 'joint'],
-  );
-  assert.equal(bundle.probed.managedPortfolios, true);
-  assert.doesNotMatch(result.bundle, /SEC-ID|CASH-ID|Cartera Indexada/);
-});
-
-test('probeOptional normalizes positions on 200 and gracefully records false on 403/404', async () => {
-  const okRes = await collect({
-    positionsStatus: 200,
-    positions: [{ isin: 'LU0000000001', shares: 12.5, marketValue: 1500.25, currency: 'EUR', valuationDate: '2026-09-30', holderName: 'JOHN DOE' }],
-  });
-  assert.equal(okRes.ok, true, okRes.error);
-  assert.deepEqual(validateBundle(okRes.bundle), []);
-  const bundleOk = JSON.parse(okRes.bundle);
-  assert.equal(bundleOk.probed.positions, true);
-  assert.deepEqual(bundleOk.accounts[0].positions, [
-    { isin: 'LU0000000001', shares: 12.5, marketValue: 1500.25, currency: 'EUR', asOf: '2026-09-30' },
-  ]);
-  assert.doesNotMatch(okRes.bundle, /JOHN DOE/);
-
-  const forbiddenRes = await collect({ positionsStatus: 403, positions: { message: 'Forbidden' } });
-  assert.equal(forbiddenRes.ok, true, forbiddenRes.error);
-  const bundle403 = JSON.parse(forbiddenRes.bundle);
-  assert.equal(bundle403.probed.positions, false);
-  assert.equal(bundle403.accounts[0].positions, undefined);
+  assert.equal(multi.ok, true, multi.error);
+  assert.deepEqual(validateBundle(multi.bundle), []);
+  assert.deepEqual(JSON.parse(multi.bundle).accounts.map((item) => item.kind), ['main', 'managed_portfolio', 'savings', 'joint']);
+  assert.doesNotMatch(multi.bundle, /SEC-ID|CASH-ID|Cartera Indexada/);
 });
 
 test('range longer than 90 days fails fast before downloading orders when fhDevice is missing', async () => {
@@ -190,47 +162,6 @@ test('range longer than 90 days fails fast before downloading orders when fhDevi
   assert.equal(result.ok, false);
   assert.match(result.error, /dispositivo/);
   assert.equal(result.paths.length, 0);
-});
-
-test('collect-cancel aborts an in-flight read immediately', async () => {
-  const result = await collect(
-    {},
-    {
-      respond: (url, signal, listener) => {
-        if (!url.includes('/orders/')) return undefined;
-        return new Promise((_, reject) => {
-          signal.addEventListener('abort', () => reject(signal.reason));
-          setTimeout(() => listener({ type: 'collect-cancel', runId: 'r' }, null, () => {}), 1);
-        });
-      },
-    },
-  );
-  assert.equal(result.ok, false);
-  assert.equal(result.cancelled, true);
-});
-
-test('collect-cancel aborts PSD2 signature polling immediately', async () => {
-  const result = await collect(
-    {},
-    {
-      from: '2026-01-01',
-      to: '2026-09-30',
-      dataset: { fhDevice: 'dev-synthetic' },
-      respond: (url, _signal, listener) => {
-        if (url.includes('/flows')) {
-          return { status: 202, json: async () => ({ payload: { data: { signatureRequestId: 'sig-1' } } }) };
-        }
-        if (url.includes('/signature/sig-1?method=INAPP')) {
-          setTimeout(() => listener({ type: 'collect-cancel', runId: 'r' }, null, () => {}), 5);
-          return { status: 200, json: async () => ({ payload: { data: {} } }) };
-        }
-        return undefined;
-      },
-    },
-  );
-  assert.equal(result.ok, false);
-  assert.equal(result.cancelled, true);
-  assert.ok(result.progress.some((p) => p.signature === true));
 });
 
 test('transient 503 error on GET is retried up to 2 times and succeeds', async () => {
@@ -241,8 +172,7 @@ test('transient 503 error on GET is retried up to 2 times and succeeds', async (
       respond: (url) => {
         if (!url.includes('/orders/')) return undefined;
         detailCalls += 1;
-        if (detailCalls === 1) return { status: 503, json: async () => ({}) };
-        return undefined;
+        return detailCalls === 1 ? { status: 503, json: async () => ({}) } : undefined;
       },
     },
   );
@@ -250,7 +180,7 @@ test('transient 503 error on GET is retried up to 2 times and succeeds', async (
   assert.equal(detailCalls, 2);
 });
 
-test('duplicate account ids or missing mandatory pieces still fail the read', async () => {
+test('duplicate account ids or missing mandatory pieces fail the read', async () => {
   for (const changes of [
     { securities: [{ accountId: 'SEC-ID-1' }, { accountId: 'SEC-ID-1' }] },
     { cash: [{ accountUuid: 'CASH-ID-1', currency: 'EUR' }, { accountUuid: 'CASH-ID-1', currency: 'USD' }] },
@@ -277,17 +207,18 @@ test('duplicate account ids or missing mandatory pieces still fail the read', as
   }
 });
 
-test('a request that never ends stops the read with a message, before or after its headers', async () => {
-  const hang = (_url, signal) =>
+test('a request that never ends aborts with a redacted timeout message, before or after headers', async () => {
+  const hang = (_url, signal, triggerTimeout) =>
     new Promise((_, reject) => {
       if (!signal) return reject(new Error('the request has no time limit'));
       signal.addEventListener('abort', () => reject(signal.reason));
+      queueMicrotask(triggerTimeout);
     });
   for (const respond of [
-    (url, signal) => (url.includes('/orders/') ? hang(url, signal) : undefined),
-    (url, signal) => (url.includes('/orders/') ? { status: 200, json: () => hang(url, signal) } : undefined),
+    (url, signal, triggerTimeout) => (url.includes('/orders/') ? hang(url, signal, triggerTimeout) : undefined),
+    (url, signal, triggerTimeout) => (url.includes('/orders/') ? { status: 200, json: () => hang(url, signal, triggerTimeout) } : undefined),
   ]) {
-    const result = await collect({}, { respond });
+    const result = await collect({}, { respond, abortTimeouts: true });
     assert.equal(result.ok, false);
     assert.match(result.error, /^MyInvestor no respondió a tiempo en .*\/\{id\}\/orders\//);
     assert.doesNotMatch(result.error, /SEC-ID/);

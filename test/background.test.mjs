@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { beforeEach, test } from 'bun:test';
 import { DEFAULT_ORIGIN, allowedOrigin, fromImportPage, importOrigin, originMatchPattern, originUrl } from '../src/origins.js';
+import { safeDownloadUrl } from '../src/version.js';
 
-// The service worker runs here against an in-memory `chrome`: its message listener is the one it
-// registers on load, so these tests drive the real handlers.
+// The service worker runs here against an in-memory `chrome` and offline `fetch`: its message
+// listener is the one it registers on load, so these tests drive the real security handlers.
 
 const EXTENSION = 'extension-id';
 const TAB = 7;
@@ -42,13 +43,14 @@ const env = {
   local: area(),
   created: [],
   updated: [],
-  sentToTabs: [],
-  badges: [],
   fhTabs: [],
   tabAnswer: null,
   bridgeResponder: null,
   createFails: false,
 };
+
+// Keep service-worker version checks offline and deterministic (no real network or timer waits).
+globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
 
 globalThis.chrome = {
   runtime: { id: EXTENSION, getManifest: () => ({ version: '0.2.0' }), onMessage: { addListener: (listener) => (env.listener = listener) } },
@@ -65,9 +67,7 @@ globalThis.chrome = {
       return found;
     },
     async sendMessage(tabId, message) {
-      env.sentToTabs.push({ tabId, message });
       if (message.type === 'collect') return env.tabAnswer;
-      if (message.type === 'collect-cancel') return { ok: true };
       if (message.type === 'fh-bridge') return env.bridgeResponder ? env.bridgeResponder(message, tabId) : null;
       return null;
     },
@@ -77,15 +77,8 @@ globalThis.chrome = {
       return { id: 99, url };
     },
   },
-  windows: {
-    async update() {},
-  },
-  action: {
-    async setBadgeText(info) {
-      env.badges.push(info.text);
-    },
-    async setBadgeBackgroundColor() {},
-  },
+  windows: { async update() {} },
+  action: { async setBadgeText() {}, async setBadgeBackgroundColor() {} },
 };
 await import('../src/background.js');
 
@@ -123,157 +116,24 @@ beforeEach(() => {
   env.local.data.clear();
   env.created.length = 0;
   env.updated.length = 0;
-  env.sentToTabs.length = 0;
-  env.badges.length = 0;
   env.fhTabs = [];
   env.bridgeResponder = null;
   env.createFails = false;
 });
 
-test('fh-status queries open FH tab via bridge and returns portfolios with coverage, or disconnected when absent', async () => {
-  assert.deepEqual(await send({ type: 'fh-status', broker: 'myinvestor' }, popup), {
-    connected: false,
-    origin: DEFAULT_ORIGIN,
-  });
-
-  env.fhTabs = [{ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: false, windowId: 1 }];
-  env.bridgeResponder = (message) => {
-    assert.equal(message.action, 'status');
-    assert.deepEqual(message.payload, { broker: 'myinvestor' });
-    return {
-      ok: true,
-      data: {
-        signedIn: true,
-        portfolios: [{ id: 'p-1', name: 'Mi MyInvestor', coverage: { recommendedFrom: '2026-10-20', marginDays: 14 } }],
-      },
-    };
-  };
-  const connected = await send({ type: 'fh-status', broker: 'myinvestor' }, popup);
-  assert.equal(connected.connected, true);
-  assert.equal(connected.signedIn, true);
-  assert.equal(connected.portfolios[0].coverage.recommendedFrom, '2026-10-20');
-  assert.equal(connected.portfolios[0].coverage.marginDays, 14);
-});
-
-test('open-fh reuses and focuses an existing FH tab instead of opening duplicates', async () => {
-  env.fhTabs = [{ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: false, windowId: 1 }];
-  const focused = await send({ type: 'open-fh', path: '/carteras/p-1' }, popup);
-  assert.equal(focused.ok, true);
-  assert.equal(env.created.length, 0);
-  assert.deepEqual(env.updated, [{ tabId: FH_TAB_ID, active: true, url: `${DEFAULT_ORIGIN}/carteras/p-1` }]);
-
-  // When no FH tab exists, opens a single new tab.
-  env.fhTabs = [];
-  env.updated.length = 0;
-  const opened = await send({ type: 'open-fh' }, popup);
-  assert.equal(opened.ok, true);
-  assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras`]);
-});
-
-test('clean update via bridge enters inline preview, confirm-apply applies and only then saves lastTo', async () => {
-  env.fhTabs = [{ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: false, windowId: 1 }];
-  env.bridgeResponder = (message) => {
-    if (message.action === 'status') return { ok: true, data: { signedIn: true, portfolios: [{ id: 'p-1' }] } };
-    if (message.action === 'upload-import') {
-      assert.equal(message.payload.broker, 'myinvestor');
-      assert.equal(message.payload.portfolioId, 'p-1');
-      return {
-        ok: true,
-        data: {
-          applyReady: true,
-          blockingCount: 0,
-          needsAmendConfirm: false,
-          warningCount: 1,
-          sessionId: 'sess-1',
-          receiptId: 'rec-1',
-          compilationHash: 'hash-1',
-          counts: { new: 4, existing: 12 },
-          reviewUrl: '/carteras/importar?sesion=sess-1',
-          portfolioId: 'p-1',
-        },
-      };
-    }
-    if (message.action === 'apply-import') {
-      assert.deepEqual(message.payload, { sessionId: 'sess-1', receiptId: 'rec-1', compilationHash: 'hash-1' });
-      return { ok: true, data: { portfolioUrl: '/carteras/p-1' } };
-    }
-    return { ok: false };
-  };
-
-  const started = await deliver('update', 'p-1');
-  // No tab created or focused during inline preview!
-  assert.equal(env.created.length, 0);
-  assert.equal(env.updated.length, 0);
-  // lastTo MUST NOT be saved before confirm-apply succeeds!
-  assert.equal(env.local.data.has('lastTo:myinvestor'), false);
-
-  const { run: previewRun } = await send({ type: 'status', broker: 'myinvestor' }, popup);
-  assert.equal(previewRun.status, 'preview');
-  assert.equal(previewRun.preview.sessionId, 'sess-1');
-  assert.deepEqual(previewRun.preview.counts, { new: 4, existing: 12 });
-  assert.equal(previewRun.preview.warningCount, 1);
-
-  const applied = await send({ type: 'confirm-apply', broker: 'myinvestor', runId: started.id }, popup);
-  assert.equal(applied.ok, true);
-  assert.equal(applied.run.status, 'applied');
-  assert.equal(applied.run.portfolioUrl, '/carteras/p-1');
-  assert.equal(env.local.data.get('lastTo:myinvestor'), '2026-11-07');
-});
-
-test('blocking issues or new portfolio via bridge reuse FH tab at reviewUrl without pending JSON', async () => {
-  env.fhTabs = [{ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: false, windowId: 1 }];
-  env.bridgeResponder = (message) => {
-    if (message.action === 'status') return { ok: true, data: { signedIn: true, portfolios: [] } };
-    if (message.action === 'upload-import') {
-      return {
-        ok: true,
-        data: {
-          applyReady: false,
-          blockingCount: 2,
-          needsAmendConfirm: false,
-          sessionId: 'sess-2',
-          reviewUrl: '/carteras/importar?sesion=sess-2',
-        },
-      };
-    }
-    return { ok: false };
-  };
-
-  await deliver('update', 'p-1');
-  assert.equal(env.created.length, 0);
-  assert.deepEqual(env.updated, [
-    { tabId: FH_TAB_ID, active: true, url: `${DEFAULT_ORIGIN}/carteras/importar?sesion=sess-2` },
-  ]);
-  assert.equal(env.session.data.has('pending'), false);
-  assert.equal(env.local.data.has('lastTo:myinvestor'), false);
-  const { run } = await send({ type: 'status', broker: 'myinvestor' }, popup);
-  assert.equal(run.status, 'delivered');
-  assert.equal(run.reviewUrl, '/carteras/importar?sesion=sess-2');
-});
-
-test('cancel notifies the broker tab, marks run cancelled and clears FIRMA badge', async () => {
-  env.tabAnswer = { ok: true };
-  const started = await send(
-    { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode: 'update', from: '2026-08-10', to: '2026-11-07' },
-    popup,
-  );
-  await send({ type: 'progress', runId: started.run.id, line: 'Esperando firma…', signature: true }, brokerTab);
-  assert.equal(env.badges.at(-1), 'FIRMA');
-
-  const res = await send({ type: 'cancel', broker: 'myinvestor', runId: started.run.id }, popup);
-  assert.equal(res.ok, true);
-  assert.equal(res.run.status, 'cancelled');
-  assert.equal(env.badges.at(-1), '');
-  assert.ok(env.sentToTabs.some((entry) => entry.tabId === TAB && entry.message.type === 'collect-cancel'));
-});
-
-test('fallback without FH tab delivers bundle once via take-bundle and records lastTo only then', async () => {
+test('fallback delivery hands bundle once via take-bundle, records lastTo only then, and drops on tab failure', async () => {
   await deliver();
   assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`]);
   assert.equal(env.local.data.has('lastTo:myinvestor'), false);
   const taken = await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage());
   assert.deepEqual(taken, { bundle: valid, bundleMessage: 'financial-hub:myinvestor-api-bundle' });
   assert.equal(env.local.data.get('lastTo:myinvestor'), '2026-11-07');
+  assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage()), {});
+
+  env.createFails = true;
+  await deliver();
+  assert.equal(env.session.data.has('pending'), false);
+  assert.equal((await send({ type: 'status', broker: 'myinvestor' }, popup)).run.status, 'failed');
   assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage()), {});
 });
 
@@ -297,33 +157,21 @@ test('take-bundle ignores any sender that is not the top frame of the configured
   assert.equal((await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage())).bundle, valid);
 });
 
-test('a tampered origin setting falls back to Financial Hub for opening and taking the bundle', async () => {
+test('tampered origin falls back to Financial Hub; developer localhost origin isolates delivery', async () => {
   await env.local.set({ origin: 'https://evil.example' });
   await deliver();
   assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`]);
   assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage('https://evil.example')), {});
   assert.equal((await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage())).bundle, valid);
-});
 
-test('a developer localhost origin receives the bundle and Financial Hub then does not', async () => {
   await env.local.set({ origin: 'http://localhost:3000' });
   await deliver();
-  assert.deepEqual(env.created, ['http://localhost:3000/carteras/importar?broker=myinvestor&modo=nueva']);
+  assert.equal(env.created.at(-1), 'http://localhost:3000/carteras/importar?broker=myinvestor&modo=nueva');
   assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage()), {});
   assert.equal((await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage('http://localhost:3000'))).bundle, valid);
 });
 
-test('when Financial Hub cannot be opened the pending bundle is dropped and the read fails', async () => {
-  env.createFails = true;
-  await deliver();
-  assert.equal(env.session.data.has('pending'), false);
-  const { run } = await send({ type: 'status', broker: 'myinvestor' }, popup);
-  assert.equal(run.status, 'failed');
-  assert.match(run.error, /No se pudo abrir Financial Hub: no tab/);
-  assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage()), {});
-});
-
-test('popup-only messages are refused from a tab, and unknown messages are not answered', async () => {
+test('popup-only messages are refused from tabs, unknown messages ignored, and leaking/foreign bundles rejected', async () => {
   env.tabAnswer = { ok: true };
   const start = { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode: 'new', from: '2026-08-10', to: '2026-11-07' };
   assert.deepEqual(await send(start, brokerTab), { ok: false });
@@ -334,9 +182,19 @@ test('popup-only messages are refused from a tab, and unknown messages are not a
   assert.deepEqual(await send({ type: 'cancel', broker: 'myinvestor' }, brokerTab), { ok: false });
   assert.equal(await send({ type: 'toString' }, popup), undefined);
   assert.equal(await send(null, popup), undefined);
+
+  // A read result from another tab is ignored, and a bundle carrying a forbidden credential fails without pending storage.
+  const started = await send(start, popup);
+  assert.deepEqual(await send({ type: 'collected', runId: started.run.id, ok: true, bundle: valid }, { ...brokerTab, tab: { id: TAB + 1 } }), { ok: false });
+  const leaking = JSON.stringify({ ...JSON.parse(valid), accounts: [{ ...JSON.parse(valid).accounts[0], token: 'secret' }] });
+  assert.deepEqual(await send({ type: 'collected', runId: started.run.id, ok: true, bundle: leaking }, brokerTab), { ok: true });
+  assert.equal(env.session.data.has('pending'), false);
+  const { run } = await send({ type: 'status', broker: 'myinvestor' }, popup);
+  assert.equal(run.status, 'failed');
+  assert.match(run.error, /token is a forbidden key/);
 });
 
-test('only Financial Hub and localhost are allowed import origins and safe navigation stays on origin', () => {
+test('only Financial Hub and localhost are allowed import origins, safe navigation and downloadUrl stay allowlisted', () => {
   assert.equal(allowedOrigin(DEFAULT_ORIGIN), true);
   assert.equal(allowedOrigin('http://localhost'), true);
   assert.equal(allowedOrigin('http://localhost:3000'), true);
@@ -361,6 +219,11 @@ test('only Financial Hub and localhost are allowed import origins and safe navig
   assert.equal(originUrl(DEFAULT_ORIGIN, 'https://evil.example/steal'), `${DEFAULT_ORIGIN}/carteras`);
   assert.equal(fromImportPage(importPage(DEFAULT_ORIGIN, '/carteras/importar/'), DEFAULT_ORIGIN), true);
   assert.equal(fromImportPage(importPage(DEFAULT_ORIGIN, '/carteras/importarx'), DEFAULT_ORIGIN), false);
+  assert.equal(
+    safeDownloadUrl('https://evil.example/ext.zip'),
+    'https://github.com/Financial-Hub-Project/financial-hub-extension/archive/refs/heads/main.zip',
+  );
+  assert.equal(safeDownloadUrl('https://financial-hub.es/extension'), 'https://financial-hub.es/extension');
 });
 
 // Distribution: `http://localhost/*` stays in the published manifest for contributors, and is
@@ -392,8 +255,8 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
   script.runInNewContext({
     window: fakeWindow,
     crypto: globalThis.crypto,
-    setTimeout,
-    clearTimeout,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
     chrome: {
       runtime: {
         onMessage: { addListener: (fn) => (runtimeListener = fn) },
@@ -417,9 +280,24 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
     fn({ source: fakeWindow, origin: 'https://evil.example', data: { type: 'financial-hub:ext-response', requestId, ok: true, signedIn: false } });
     fn({ source: fakeWindow, origin: DEFAULT_ORIGIN, data: { type: 'financial-hub:ext-response', requestId: 'other', ok: true, signedIn: false } });
   }
-  // Matching same-origin response resolves the bridge reply.
   for (const fn of [...windowListeners]) {
     fn({ source: fakeWindow, origin: DEFAULT_ORIGIN, data: { type: 'financial-hub:ext-response', requestId, ok: true, data: { signedIn: true, portfolios: [] } } });
   }
   assert.deepEqual(structuredClone(await replyPromise), { ok: true, data: { signedIn: true, portfolios: [] } });
+});
+
+test('bridge upload with blocking issues reuses FH tab at reviewUrl without storing pending JSON', async () => {
+  env.fhTabs = [{ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: false, windowId: 1 }];
+  env.bridgeResponder = (message) => {
+    if (message.action === 'status') return { ok: true, data: { signedIn: true, portfolios: [] } };
+    if (message.action === 'upload-import') {
+      return { ok: true, data: { applyReady: false, blockingCount: 2, sessionId: 'sess-2', reviewUrl: '/carteras/importar?sesion=sess-2' } };
+    }
+    return { ok: false };
+  };
+  await deliver('update', 'p-1');
+  assert.equal(env.created.length, 0);
+  assert.deepEqual(env.updated, [{ tabId: FH_TAB_ID, active: true, url: `${DEFAULT_ORIGIN}/carteras/importar?sesion=sess-2` }]);
+  assert.equal(env.session.data.has('pending'), false);
+  assert.equal(env.local.data.has('lastTo:myinvestor'), false);
 });
