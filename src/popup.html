@@ -66,6 +66,15 @@
       #fh-bar.warn .dot { background: #f59e0b; }
       #fh-status-text { font-size: 12px; color: var(--text); line-height: 1.3; }
 
+      #version-banner {
+        display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+        padding: 9px 10px; margin-bottom: 10px; border-radius: 8px; font-size: 12px;
+      }
+      #version-banner.warn { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); }
+      #version-banner.error { background: var(--err-bg); border: 1px solid var(--err-border); color: var(--err-text); }
+      #version-banner strong { display: block; font-size: 12px; margin-bottom: 2px; }
+      #version-banner small { display: block; color: inherit; opacity: .9; font-size: 11px; }
+
       .segmented {
         display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; margin-bottom: 10px;
         background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
@@ -155,6 +164,14 @@
     <div class="header">
       <h1 id="title">Financial Hub</h1>
       <span id="version" class="version"></span>
+    </div>
+
+    <div id="version-banner" role="alert" hidden>
+      <div>
+        <strong id="version-title"></strong>
+        <small id="version-text"></small>
+      </div>
+      <button id="version-update" class="secondary compact">Actualizar</button>
     </div>
 
     <div id="fh-bar" hidden>

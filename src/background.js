@@ -14,10 +14,12 @@ import { importUrl } from './modes.js';
 import { failureReport } from './report.js';
 import { DEFAULT_ORIGIN, fromImportPage, importOrigin, originMatchPattern, originUrl, sameOrigin } from './origins.js';
 import { applied, begin, cancelled, delivered, failed, previewed, progressed, saved, settle, signaturePrompt } from './run.js';
+import { fetchVersionStatus, safeDownloadUrl, VERSION_CACHE_MS } from './version.js';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const runKey = (broker) => `run:${broker}`;
 const lastToKey = (broker) => `lastTo:${broker}`;
+const VERSION_CACHE_KEY = 'versionCheck';
 
 /** Financial Hub's origin, or the developer's local one when set and allowed (origins.js). */
 const configuredOrigin = async () => importOrigin((await chrome.storage.local.get({ origin: DEFAULT_ORIGIN })).origin);
@@ -126,7 +128,45 @@ async function recordLastTo(brokerId, day) {
 /** The broker whose adapter sent a message from a tab. */
 const tabBroker = (sender) => (sender.tab ? brokerForUrl(sender.url) : null);
 
+/** Cached version check against `<origin>/extension/version.json` (fails open on network error). */
+async function readVersionStatus({ force = false } = {}) {
+  const currentVersion = chrome.runtime.getManifest?.()?.version ?? '';
+  const origin = await configuredOrigin();
+  const now = Date.now();
+  if (!force) {
+    const cached = (await chrome.storage.session.get(VERSION_CACHE_KEY))[VERSION_CACHE_KEY];
+    if (
+      cached &&
+      cached.origin === origin &&
+      cached.currentVersion === currentVersion &&
+      now - cached.checkedAt < VERSION_CACHE_MS
+    ) {
+      return cached.result;
+    }
+  }
+  const result = await fetchVersionStatus({ origin, currentVersion });
+  if (result.status !== 'unknown') {
+    await chrome.storage.session
+      .set({ [VERSION_CACHE_KEY]: { origin, currentVersion, checkedAt: now, result } })
+      .catch(() => {});
+  }
+  return result;
+}
+
 const handlers = {
+  /** From the popup: checks installed version against Financial Hub's version manifest. */
+  async 'version-status'(message, sender) {
+    if (sender.tab) return {};
+    return readVersionStatus({ force: Boolean(message.force) });
+  },
+
+  /** From the popup: opens an allowlisted extension update URL in a new tab. */
+  async 'open-update'(message, sender) {
+    if (sender.tab) return { ok: false };
+    const url = safeDownloadUrl(message.url);
+    await chrome.tabs.create({ url });
+    return { ok: true, url };
+  },
   /** From the popup: checks whether an open Financial Hub tab is connected and signed in. */
   async 'fh-status'(message, sender) {
     if (sender.tab) return {};
@@ -162,6 +202,16 @@ const handlers = {
     const purpose = message.purpose === 'sync' ? 'sync' : 'download';
     if (purpose === 'sync' && !broker.supported)
       return { ok: false, error: `${broker.name} aún no se puede importar en Financial Hub.` };
+    if (purpose === 'sync') {
+      const version = await readVersionStatus();
+      if (version.status === 'unsupported') {
+        return {
+          ok: false,
+          unsupportedVersion: true,
+          error: `Esta versión de la extensión (v${version.currentVersion}) ya no es compatible. Actualiza a la v${version.latestVersion} antes de sincronizar.`,
+        };
+      }
+    }
     const mode = message.mode === 'new' ? 'new' : 'update';
     const portfolioId = typeof message.portfolioId === 'string' && message.portfolioId ? message.portfolioId : null;
     const request = { id: crypto.randomUUID(), broker: broker.id, tabId: message.tabId, purpose, mode, portfolioId };
