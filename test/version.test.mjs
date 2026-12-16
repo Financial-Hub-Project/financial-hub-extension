@@ -14,7 +14,7 @@ describe('extension version check', () => {
     const manifest = {
       latestVersion: '0.3.0',
       minSupportedVersion: '0.2.0',
-      downloadUrl: 'https://github.com/Financial-Hub-Project/financial-hub-extension/releases/latest',
+      downloadUrl: 'https://github.com/Financial-Hub-Project/financial-hub-extension/archive/refs/heads/main.zip',
       changelog: 'Mejoras MyInvestor',
     };
     expect(evaluateVersion('0.1.0', manifest)).toMatchObject({
@@ -34,7 +34,7 @@ describe('extension version check', () => {
 
   test('restricts downloadUrl to Financial Hub or extension GitHub releases', () => {
     expect(safeDownloadUrl('https://evil.example/ext.zip')).toBe(
-      'https://github.com/Financial-Hub-Project/financial-hub-extension/releases/latest',
+      'https://github.com/Financial-Hub-Project/financial-hub-extension/archive/refs/heads/main.zip',
     );
     expect(safeDownloadUrl('https://financial-hub.es/extension')).toBe('https://financial-hub.es/extension');
   });

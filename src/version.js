@@ -11,7 +11,7 @@ const ALLOWED_DOWNLOAD_PREFIXES = [
   'https://github.com/Financial-Hub-Project/financial-hub-extension',
   'https://financial-hub.es/',
 ];
-const DEFAULT_DOWNLOAD_URL = 'https://github.com/Financial-Hub-Project/financial-hub-extension/releases/latest';
+const DEFAULT_DOWNLOAD_URL = 'https://github.com/Financial-Hub-Project/financial-hub-extension/archive/refs/heads/main.zip';
 
 /** Parses a strict `major.minor.patch` version string, or returns null. */
 export function parseSemver(value) {
