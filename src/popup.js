@@ -10,7 +10,6 @@ import { apiMap, failureReport } from './report.js';
 import { signaturePrompt } from './run.js';
 
 const $ = (id) => document.getElementById(id);
-const startButtons = [$('sync'), $('download')];
 const today = todayOf();
 const TITLES = {
   running: 'Lectura en curso',
@@ -35,6 +34,7 @@ let currentMode = 'update';
 let shown = null;
 let lastTo = null;
 let fhState = { connected: false, signedIn: false, portfolios: [] };
+let versionState = { status: 'unknown' };
 
 function line(list, text, kind) {
   const item = document.createElement('li');
@@ -189,16 +189,42 @@ function refresh() {
   }
 }
 
+function renderVersionBanner() {
+  const banner = $('version-banner');
+  if (versionState.status === 'unsupported') {
+    banner.hidden = false;
+    banner.className = 'error';
+    $('version-title').textContent = `Versión obsoleta (v${versionState.currentVersion})`;
+    $('version-text').textContent =
+      `Actualiza a la v${versionState.latestVersion} para poder sincronizar sin errores.`;
+    $('version-update').textContent = `Descargar v${versionState.latestVersion}`;
+    $('sync').disabled = true;
+  } else if (versionState.status === 'update-available') {
+    banner.hidden = false;
+    banner.className = 'warn';
+    $('version-title').textContent = `Nueva versión disponible: v${versionState.latestVersion}`;
+    $('version-text').textContent =
+      versionState.changelog || 'Descarga la última versión para tener todas las mejoras.';
+    $('version-update').textContent = 'Actualizar';
+  } else {
+    banner.hidden = true;
+  }
+}
+
 function previewCounts(counts = {}) {
-  const added = counts.new ?? counts.inserted ?? counts.newCount ?? counts.added ?? counts.toImport ?? 0;
-  const existing = counts.existing ?? counts.alreadyImported ?? counts.existingCount ?? counts.skipped ?? counts.duplicates ?? 0;
+  const added =
+    counts.create ?? counts.new ?? counts.inserted ?? counts.newCount ?? counts.added ?? counts.toImport ?? 0;
+  const existing =
+    counts.noop ?? counts.existing ?? counts.alreadyImported ?? counts.existingCount ?? counts.skipped ?? counts.duplicates ?? 0;
   return { added: Number(added) || 0, existing: Number(existing) || 0 };
 }
 
 function render(run) {
   shown = run;
   const running = run?.status === 'running';
-  for (const button of startButtons) button.disabled = running;
+  const blockedByVersion = versionState.status === 'unsupported';
+  $('sync').disabled = running || blockedByVersion;
+  $('download').disabled = running;
   $('run').hidden = !run;
   const name = BROKERS.find((item) => item.id === run?.broker)?.name ?? run?.broker;
 
@@ -294,13 +320,20 @@ async function start(purpose) {
   render(answer?.run ?? shown);
 }
 
-// Query Financial Hub bridge status on popup open.
-fhState =
-  (await chrome.runtime
-    .sendMessage({ type: 'fh-status', broker: broker?.id ?? 'myinvestor' })
-    .catch(() => null)) ?? { connected: false, signedIn: false, portfolios: [] };
+// Check extension version and Financial Hub bridge status in parallel on popup open.
+const [vRes, fhRes] = await Promise.all([
+  chrome.runtime.sendMessage({ type: 'version-status' }).catch(() => null),
+  chrome.runtime.sendMessage({ type: 'fh-status', broker: broker?.id ?? 'myinvestor' }).catch(() => null),
+]);
+versionState = vRes ?? { status: 'unknown' };
+renderVersionBanner();
+fhState = fhRes ?? { connected: false, signedIn: false, portfolios: [] };
 fhState.portfolios = Array.isArray(fhState.portfolios) ? fhState.portfolios : [];
 renderFhHeader();
+
+$('version-update').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'open-update', url: versionState.downloadUrl }).catch(() => {});
+});
 
 $('open-fh').addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'open-fh' }).catch(() => {});
