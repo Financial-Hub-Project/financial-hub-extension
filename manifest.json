@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Financial Hub",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Sincroniza tu bróker con tu cartera de Financial Hub, leyendo tus datos en tu propia sesión.",
   "minimum_chrome_version": "111",
   "icons": {

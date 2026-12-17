@@ -18,8 +18,8 @@ concurrency:
 
 jobs:
   checks:
-    # Repo público: ubuntu-slim en GitHub Actions es gratuito e ilimitado ($0).
-    runs-on: ubuntu-slim
+    # Full checks exercise the manifest popup in the runner's installed Chrome.
+    runs-on: ${{ github.event.pull_request.draft == true && 'ubuntu-slim' || 'ubuntu-latest' }}
     timeout-minutes: 5
     env:
       GITLEAKS_VERSION: 8.30.1
