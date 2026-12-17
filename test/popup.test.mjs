@@ -1,0 +1,98 @@
+// FH-380: the real popup threw before either action reached the worker.
+// Run the manifest entry in a clean browser. Only the extension APIs are simulated.
+import { test, expect } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+function exercisePopup(blocked) {
+  const button = (id) => document.getElementById(id);
+  const fail = (error) => { document.documentElement.dataset.failure ??= String(error); };
+  addEventListener('error', (event) => fail(event.message));
+  addEventListener('unhandledrejection', (event) => fail(event.reason));
+  const starts = [];
+  let respond;
+  Object.assign(window.chrome, {
+    tabs: { query: async () => [{ id: 7, url: 'https://newapp.myinvestor.es/' }], sendMessage: async () => ({}) },
+    storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } },
+    action: { setBadgeText: async () => {} },
+    runtime: {
+      async sendMessage(message) {
+        if (message.type === 'version-status') return { status: blocked ? 'unsupported' : 'current' };
+        if (message.type === 'fh-status') return { connected: true, signedIn: true, portfolios: [{ id: 'demo' }] };
+        if (message.type === 'start') {
+          starts.push(message);
+          return new Promise((resolve) => { respond = resolve; });
+        }
+        return {};
+      },
+    },
+  });
+  const check = (condition, reason) => { if (!condition) throw new Error(reason); };
+  addEventListener('load', async () => {
+    const sync = button('sync'), download = button('download');
+    check(!button('controls').hidden && !sync.hidden, 'MyInvestor controls missing');
+    check(sync.disabled === blocked && !download.disabled, 'incorrect initial version gate');
+    if (blocked) sync.click();
+    else {
+      sync.click();
+      check(sync.disabled && download.disabled, 'actions still enabled while starting');
+      download.click();
+      const request = starts[0];
+      check(starts.length === 1 && request.purpose === 'sync' && request.portfolioId === 'demo'
+        && request.mode === 'update' && request.tabId === 7 && request.broker === 'myinvestor', 'invalid update');
+      respond({ ok: false, error: 'offline' });
+      await scheduler.yield();
+      check(!sync.disabled && !download.disabled && !button('notice').hidden, 'cannot retry a rejected start');
+      sync.click();
+      respond({ ok: true, run: { broker: 'myinvestor', status: 'preview', startedAt: Date.now(),
+        lines: [], preview: { counts: { create: 2, noop: 1 } } } });
+      await scheduler.yield();
+      check(starts[1]?.purpose === 'sync' && !button('preview-card').hidden &&
+        !button('confirm-apply').disabled, 'missing preview after retry');
+      button('tab-new').click();
+    }
+    download.click();
+    const request = starts.at(-1);
+    check(starts.length === (blocked ? 1 : 3) && request.purpose === 'download', 'invalid download');
+    if (!blocked) check(request.mode === 'new' && request.portfolioId === null, 'wrong target for new account');
+    respond({ ok: true, run: { broker: 'myinvestor', status: 'running', startedAt: Date.now(), lines: [] } });
+    await scheduler.yield();
+    check(sync.disabled && download.disabled && !button('progress-wrap').hidden, 'missing reading state');
+    document.documentElement.dataset.passed = 'yes';
+  });
+}
+
+test('MyInvestor popup starts sync and download, respects version blocks and recovers from errors', async () => {
+  const chrome = process.env.CHROME_BIN || Bun.which('google-chrome') || Bun.which('chromium');
+  if (!chrome) throw new Error('Set CHROME_BIN to a Chrome or Chromium executable');
+  const root = resolve(process.env.EXTENSION_ROOT || import.meta.dir + '/..');
+  const { action } = await Bun.file(root + '/manifest.json').json();
+  const popup = await Bun.file(root + '/' + action.default_popup).text();
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === '/' + action.default_popup) {
+        const setup = '<script>(' + exercisePopup.toString() + ')(' + url.searchParams.has('blocked') + ')</script>';
+        return new Response(popup.replace('</head>', setup + '</head>'), {
+          headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'" },
+        });
+      }
+      if (/^\/src\/[\w/-]+\.js$/.test(url.pathname)) return new Response(Bun.file(root + url.pathname));
+      return new Response(null, { status: 404 });
+    },
+  });
+  mkdirSync('.scratch', { recursive: true });
+  const profile = mkdtempSync(resolve('.scratch/popup-'));
+  try {
+    for (const suffix of ['', '?blocked']) {
+      const result = await Bun.$`${chrome} --headless --disable-background-networking --no-first-run --user-data-dir=${profile} --virtual-time-budget=3000 --dump-dom ${new URL(action.default_popup + suffix, server.url)}`.quiet();
+      const tag = result.text().match(/<html[^>]*>/)?.[0];
+      expect(tag).not.toContain('data-failure');
+      expect(tag).toContain('data-passed="yes"');
+    }
+  } finally {
+    server.stop(true);
+    rmSync(profile, { recursive: true, force: true });
+  }
+}, 30000);

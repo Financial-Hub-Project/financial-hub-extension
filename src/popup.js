@@ -198,7 +198,6 @@ function renderVersionBanner() {
     $('version-text').textContent =
       `Actualiza a la v${versionState.latestVersion} para poder sincronizar sin errores.`;
     $('version-update').textContent = `Descargar v${versionState.latestVersion}`;
-    $('sync').disabled = true;
   } else if (versionState.status === 'update-available') {
     banner.hidden = false;
     banner.className = 'warn';
@@ -219,12 +218,15 @@ function previewCounts(counts = {}) {
   return { added: Number(added) || 0, existing: Number(existing) || 0 };
 }
 
+function setReading(busy) {
+  $('sync').disabled = busy || versionState.status === 'unsupported';
+  $('download').disabled = busy;
+}
+
 function render(run) {
   shown = run;
   const running = run?.status === 'running';
-  const blockedByVersion = versionState.status === 'unsupported';
-  $('sync').disabled = running || blockedByVersion;
-  $('download').disabled = running;
+  setReading(running);
   $('run').hidden = !run;
   const name = BROKERS.find((item) => item.id === run?.broker)?.name ?? run?.broker;
 
@@ -302,7 +304,7 @@ async function start(purpose) {
   notice(null);
   const range = currentRange();
   if (range.error) return notice(range.error);
-  for (const button of startButtons) button.disabled = true;
+  setReading(true);
   const answer = await chrome.runtime
     .sendMessage({
       type: 'start',
@@ -326,6 +328,7 @@ const [vRes, fhRes] = await Promise.all([
   chrome.runtime.sendMessage({ type: 'fh-status', broker: broker?.id ?? 'myinvestor' }).catch(() => null),
 ]);
 versionState = vRes ?? { status: 'unknown' };
+setReading(true);
 renderVersionBanner();
 fhState = fhRes ?? { connected: false, signedIn: false, portfolios: [] };
 fhState.portfolios = Array.isArray(fhState.portfolios) ? fhState.portfolios : [];

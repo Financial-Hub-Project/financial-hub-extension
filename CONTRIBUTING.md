@@ -132,15 +132,21 @@ Financial Hub.
 
 ## Probarlo
 
-Sin compilación ni dependencias: Bun para las comprobaciones y Chrome para lo demás.
+Usa Bun y Chrome o Chromium. Si el navegador no está en el PATH, indica su ejecutable en
+`CHROME_BIN`. No hace falta instalar la extensión para ejecutar las pruebas automáticas.
 
 ```bash
 bun run check   # todos los scripts compilan, existen los ficheros del manifest, cada bróker está conectado
-bun test        # validación de paquetes, informes sin datos y registro de brókers
+bun test        # incluye el popup real en un perfil temporal de Chrome sin interfaz
 bun run scan    # ningún fichero del repositorio contiene datos personales
 ```
 
-Con tu propia cuenta:
+`bun test test/popup.test.mjs` abre el HTML indicado en el manifiesto y ejecuta sus módulos
+con las API de extensión simuladas. Comprueba la actualización, el reintento, la vista previa,
+la descarga y el bloqueo por versión sin contactar con el bróker. Para probar un ZIP, descomprímelo
+y ejecuta `EXTENSION_ROOT=/ruta/al/directorio-con-manifest bun test test/popup.test.mjs`.
+
+Para comprobar también la conexión con tu propia cuenta:
 
 1. `chrome://extensions` → **Cargar descomprimida** (la primera vez) o el icono de **recargar** de la
    tarjeta de la extensión tras cada cambio. Recarga también la pestaña del bróker, para que se
