@@ -61,11 +61,7 @@ export function bundleReport(text) {
   }
   const counts = {};
   for (const [key, value] of Object.entries(bundle ?? {}))
-    if (Array.isArray(value))
-      counts[key] = value.reduce(
-        (sum, item) => sum + (Array.isArray(item?.flows) ? item.flows.length : 1),
-        0,
-      );
+    if (Array.isArray(value)) counts[key] = value.length;
   if (bundle?.version === 2 && Array.isArray(bundle.accounts)) {
     counts.fundOrders = bundle.accounts.reduce((sum, acc) => sum + (Array.isArray(acc?.fundOrders) ? acc.fundOrders.length : 0), 0);
     counts.stockOrders = bundle.accounts.reduce((sum, acc) => sum + (Array.isArray(acc?.stockOrders) ? acc.stockOrders.length : 0), 0);
