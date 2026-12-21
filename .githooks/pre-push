@@ -1,0 +1,4 @@
+#!/bin/sh
+# Maintainers' quick local gate (fh-test.json). Without that tool there is nothing to do: CI checks the PR.
+command -v fh-test >/dev/null || exit 0
+exec fh-test envio

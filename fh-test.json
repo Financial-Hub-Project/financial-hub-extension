@@ -1,0 +1,52 @@
+{
+  "tools": [["bun", "--version"]],
+  "steps": [
+    {
+      "name": "espacios",
+      "in": ["cambio", "pr", "envio"],
+      "light": true,
+      "run": ["git", "diff", "--check", "{base}", "--"]
+    },
+    {
+      "name": "actionlint",
+      "in": ["cambio", "pr", "envio"],
+      "when": "^\\.github/workflows/.*\\.ya?ml$",
+      "reads": "^\\.github/",
+      "light": true,
+      "needs": ["actionlint"],
+      "run": ["actionlint", "{files}"]
+    },
+    {
+      "name": "estática",
+      "in": ["cambio", "pr", "envio"],
+      "light": true,
+      "when": "^(src|test|scripts)/|^manifest\\.json$",
+      "run": ["bun", "scripts/check.mjs"]
+    },
+    {
+      "name": "datos personales",
+      "in": ["cambio", "pr", "envio"],
+      "light": true,
+      "run": ["bun", "scripts/scan-data.mjs"]
+    },
+    {
+      "name": "pruebas",
+      "in": ["cambio", "pr"],
+      "when": "^(src|test|scripts)/|^(manifest|package)\\.json$",
+      "stage": 1,
+      "cpu": [1, 2],
+      "run": ["bun", "test"],
+      "errors": "^\\(fail\\)|^error:",
+      "ran": "Ran \\d+ tests"
+    }
+  ],
+  "targets": [
+    {
+      "match": "^test(/|$)",
+      "cpu": [1, 2],
+      "run": ["bun", "test", "{files}", "{args}"],
+      "errors": "^\\(fail\\)|^error:",
+      "ran": "Ran \\d+ tests"
+    }
+  ]
+}

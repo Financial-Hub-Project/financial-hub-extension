@@ -25,6 +25,7 @@ síguelo (`.claude/skills` enlaza a esa carpeta).
   issues, PR, tests ni commits. Los mapas y los informes de la extensión ya vienen sin valores.
 - La contraseña del bróker la escribe siempre el usuario; tú no instalas la extensión en Chrome por
   él, le guías.
-- Comprobaciones: `bun run check`, `bun test` y `bun run scan`. Una vez por clon:
-  `git config core.hooksPath .githooks` (pre-commit ligero).
+- Comprobaciones: `fh-test` si está instalado (herramienta del equipo; `fh-test pr` antes de marcar
+  la PR lista) o `bun run check`, `bun test` y `bun run scan`. Una vez por clon:
+  `git config core.hooksPath .githooks`.
 - Responde al usuario y escribe la documentación en español; el código y sus comentarios, en inglés.
