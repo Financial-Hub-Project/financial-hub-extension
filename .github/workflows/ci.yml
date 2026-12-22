@@ -18,9 +18,9 @@ concurrency:
 
 jobs:
   checks:
-    # Avrea, como el resto de repos (sin minutos de runners de GitHub). Los checks completos
-    # prueban el popup del manifiesto en el Chrome del runner; FH_EXTENSION_RUNNER fija ambos carriles.
-    runs-on: ${{ vars.FH_EXTENSION_RUNNER || (github.event.pull_request.draft == true && 'avrea-ubuntu-24.04-1-vcpu' || 'avrea-ubuntu-24.04-2-vcpu') }}
+    # Public repository: GitHub's own runners are free and have no monthly cap here. The full
+    # checks drive the manifest popup in the runner's Chrome.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
       GITLEAKS_VERSION: 8.30.1
