@@ -1,8 +1,8 @@
-// Fails when a tracked file looks like it carries someone's personal or secret data: an IBAN, a
-// Spanish DNI/NIE, a token, an e-mail address, or a downloaded bundle committed by mistake.
-// Tests and examples must use invented values that do not match these patterns.
+// Fails when a file of the repository, committed or not yet added, looks like it carries someone's
+// personal or secret data: an IBAN, a Spanish DNI/NIE, a token, an e-mail address, or a downloaded
+// bundle. Tests and examples must use invented values that do not match these patterns.
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 
 const PATTERNS = [
   ['IBAN', /\b[A-Z]{2}\d{2}(?:\s?\d{4}){4,7}\b/],
@@ -14,7 +14,8 @@ const PATTERNS = [
 // Downloads the popup produces; they hold real data and never belong in the repository.
 const DOWNLOADS = /(?:^|\/)[\w-]+-bundle-\d{4}-\d{2}-\d{2}\.json$/;
 
-const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+const listed = execFileSync('git', ['ls-files', '-co', '--exclude-standard', '-z'], { encoding: 'utf8' });
+const files = listed.split('\0').filter((file) => file && existsSync(file));
 const problems = [];
 for (const file of files) {
   if (DOWNLOADS.test(file)) problems.push(`${file}: a downloaded bundle`);
