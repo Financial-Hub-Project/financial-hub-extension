@@ -121,15 +121,12 @@ function validatePositions(positions, prefix, problems) {
   }
 }
 
-/** MyInvestor version 1 (flat) and version 2 (multi-account `accounts[]`). */
+/** MyInvestor version 2: one entry per account in `accounts[]`. */
 function myinvestor(bundle, problems) {
-  if (bundle.version === 1) {
-    validateFundOrders(bundle.fundOrders, '', problems);
-    validateStockOrders(bundle.stockOrders, '', problems);
-    validateCash(bundle.cash, '', problems);
+  if (bundle.version !== 2) {
+    problems.push('version must be 2');
     return;
   }
-  if (bundle.version !== 2) return;
   if (!Array.isArray(bundle.accounts)) {
     problems.push('accounts must be an array');
     return;
@@ -187,7 +184,6 @@ export function validateBundle(text) {
   if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) return ['bundle must be an object'];
   const broker = BROKERS.find((item) => item.bundleFormat === bundle.format);
   if (!broker) problems.push(`unknown format ${JSON.stringify(bundle.format)}`);
-  if (bundle.version !== 1 && bundle.version !== 2) problems.push('version must be 1 or 2');
   if (!isDate(bundle.capturedAt)) problems.push('capturedAt must be an ISO timestamp');
   credentials(bundle, 'bundle', problems);
   if (broker) SHAPES[broker.bundleFormat]?.(bundle, problems);

@@ -8,7 +8,7 @@ Un paquete es un documento JSON en UTF-8, de 4 MB como máximo, que la extensió
 | Campo | Tipo | Significado |
 | --- | --- | --- |
 | `format` | cadena | `financial-hub/<broker>-api`, registrado en `src/brokers.js` |
-| `version` | entero | `1` o `2`; un cambio incompatible en los campos lo incrementa |
+| `version` | entero | La fija cada bróker; un cambio incompatible en los campos la incrementa |
 | `capturedAt` | fecha y hora ISO | Cuándo leyó el adaptador la cuenta |
 | `range` | `{ from, to }` (opcional) | Las fechas que pidió el adaptador, `AAAA-MM-DD` |
 
@@ -21,8 +21,7 @@ como las marcas de tiempo ISO del bróker). Ninguna clave, en ningún nivel, pue
 Se lee desde `newapp.myinvestor.es` a través de `api.myinvestor.es` con la sesión de la propia página.
 La versión 2 agrupa cada cuenta en `accounts[]` con un identificador opaco sin datos personales
 (hash SHA-256 corto), conserva `startBalance` y `endBalance` en efectivo cuando la API los devuelve
-y añade sondeo opcional de posiciones y productos adicionales (`probed`). El validador sigue
-aceptando también paquetes de versión 1.
+y añade sondeo opcional de posiciones y productos adicionales (`probed`).
 
 ```jsonc
 {
@@ -114,14 +113,10 @@ aceptando también paquetes de versión 1.
 }
 ```
 
-## Compatibilidad con MyInvestor versión 1
-
-El validador (`src/validate.js`) acepta tanto `version: 1` (con `fundOrders`, `stockOrders` y
-`cash` en la raíz) como `version: 2` (con `accounts[]`). En ambas versiones, una orden de fondo en
-curso (`status !== "COMPLETE"`) puede traer `shares: null` sin invalidar el paquete.
-
 Notas de MyInvestor:
 
+- Una orden de fondo en curso (`status !== "COMPLETE"`) puede traer `shares: null` sin invalidar el
+  paquete.
 - Los movimientos de los últimos 90 días llegan al momento; un rango más largo necesita que el
   titular lo apruebe en la app de MyInvestor (el adaptador comprueba antes de leer órdenes que ya
   tiene el id de dispositivo, envía la solicitud y la espera con soporte de cancelación).

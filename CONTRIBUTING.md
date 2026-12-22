@@ -123,8 +123,8 @@ Financial Hub.
 5. **Conéctalo en `manifest.json`**: una entrada en `content_scripts` para las páginas del bróker
    (y el `hook.js` opcional con `"world": "MAIN"` y `"run_at": "document_start"`), y
    `host_permissions` para las páginas y el host de la API.
-6. **Añade su comprobación de forma** en `SHAPES` de `src/validate.js` y un test en `test/` con un
-   paquete sintético (valores inventados, nunca tus datos reales).
+6. **Añade su comprobación de forma** (incluida su `version`) en `SHAPES` de `src/validate.js` y un
+   test en `test/` con un paquete sintético (valores inventados, nunca tus datos reales).
 7. **Escribe su guía** en `docs/brokers/<id>.md` a partir de `docs/brokers/_plantilla.md` y añádelo a
    la tabla del README.
 8. Ejecuta `bun run check`, `bun test` y `bun run scan`, y pruébalo con tu cuenta (siguiente
@@ -192,7 +192,6 @@ Problemas habituales:
 | "La sesión … ha caducado" / HTTP 401 | Caducó el token del bróker | Recarga la web del bróker (renueva la sesión) y repite |
 | HTTP 202 en vez de datos (MyInvestor) | El rango necesita aprobación en la app | Aprueba la solicitud en la app del bróker; puedes cerrar el popup, la lectura sigue en la pestaña |
 | "MyInvestor devolvió una lista con más páginas…" | La API pagina una lista y la extensión no sabe pedir la página siguiente | Abre una issue «Fallo» con el informe (lleva los nombres de los campos de paginación, sin valores) y el mapa de la API de esa página |
-| "MyInvestor devolvió varias cuentas…" | El paquete versión 1 no distingue cuentas y se mezclarían | Importa cada cuenta con sus ficheros de Inversis |
 | No llega nada al móvil (MyInvestor) | La firma se creó pero no se envió | Navega un momento por el bróker para que `hook.js` aprenda el id de dispositivo y repite |
 | "El paquete no es válido: …" | El adaptador generó una forma incorrecta o una clave prohibida | Arregla el adaptador; `bun run validate` sobre el fichero descargado enseña todos los problemas |
 | Error de CORS en la consola | La API rechaza peticiones desde el origen de la página | Llama a la API que usa la propia web, desde el content script, no desde el service worker |
@@ -200,6 +199,14 @@ Problemas habituales:
 
 Cuando informes de un fallo, incluye la versión de la extensión, el bróker, el paso, el error de
 consola y el código HTTP. Nunca pegues un paquete real, un token ni capturas con tus datos.
+
+## Publicar una versión
+
+1. Sube `version` en `manifest.json` y fusiona en `main`: la descarga es el contenido de `main`.
+2. Con el repositorio de la web al lado, `bun run announce ../financial-hub-web` escribe
+   `latestVersion` y `downloadUrl` en su `public/extension/version.json`.
+3. Ajusta a mano ahí `changelog` y, solo si hay que bloquear versiones antiguas,
+   `minSupportedVersion`, y abre el pull request en la web.
 
 ## Llevarlo a Financial Hub
 

@@ -46,16 +46,8 @@ const cash = [
   },
 ];
 
-test('v1 and v2 bundle reports keep counts, structure and labels with zero PII leakage', () => {
-  const v1 = bundleReport(JSON.stringify({ format: 'financial-hub/myinvestor-api', version: 1, capturedAt: '2026-11-01T10:00:00.000Z', fundOrders, stockOrders: [], cash }));
-  assert.deepEqual(v1.counts, { fundOrders: 1, stockOrders: 0, cash: 1 });
-  assert.deepEqual(v1.problems, []);
-  assert.equal(v1.labels.operationType['TRANSFERENCIA SEPA'], 1);
-  assert.equal(v1.labels.market.FEX, 1);
-  assert.equal(v1.shape.cash[0].flows[0].amount, 'number');
-  assert.equal(v1.shape.cash[0].flows[0].operationDate, 'date');
-
-  const v2 = bundleReport(
+test('a bundle report keeps counts, structure and labels with zero PII leakage', () => {
+  const report = bundleReport(
     JSON.stringify({
       format: 'financial-hub/myinvestor-api',
       version: 2,
@@ -73,14 +65,18 @@ test('v1 and v2 bundle reports keep counts, structure and labels with zero PII l
       probed: { positions: true, managedPortfolios: true, pensionPlans: false },
     }),
   );
-  assert.deepEqual(v2.problems, []);
-  assert.equal(v2.counts.accounts, 1);
-  assert.equal(v2.counts.fundOrders, 1);
-  assert.equal(v2.counts.cash, 1);
-  assert.equal(v2.counts.positions, 1);
-  assert.equal(v2.labels.kind.managed_portfolio, 1);
+  assert.deepEqual(report.problems, []);
+  assert.equal(report.counts.accounts, 1);
+  assert.equal(report.counts.fundOrders, 1);
+  assert.equal(report.counts.cash, 1);
+  assert.equal(report.counts.positions, 1);
+  assert.equal(report.labels.kind.managed_portfolio, 1);
+  assert.equal(report.labels.operationType['TRANSFERENCIA SEPA'], 1);
+  assert.equal(report.labels.market.FEX, 1);
+  assert.equal(report.shape.accounts[0].cash[0].flows[0].amount, 'number');
+  assert.equal(report.shape.accounts[0].cash[0].flows[0].operationDate, 'date');
 
-  const combined = JSON.stringify([v1, v2]);
+  const combined = JSON.stringify(report);
   for (const secret of [
     'LU0000000001', 'SECRET FUND NAME', '202609030000001', '123456789', '15.88782', '2032.37',
     'JOHN DOE', '777.77', '9999.99', 'REF-SECRET-42', '2026-10-11', '2026-09-04', '2050.1', 'acc_a1b2c3d4e5f6',
