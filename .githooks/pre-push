@@ -1,4 +1,12 @@
 #!/bin/sh
 # Maintainers' quick local gate (fh-test.json). Without that tool there is nothing to do: CI checks the PR.
 command -v fh-test >/dev/null || exit 0
+case $(fh-test --help 2>&1 </dev/null) in
+*'fh-test pr '*) ;;
+*)
+  echo 'pre-push: your fh-test is too old to check a push. Install the current one:' >&2
+  echo '  cd ~/Projects/agent-harness && git pull --ff-only && sh install.sh' >&2
+  exit 1
+  ;;
+esac
 exec fh-test envio

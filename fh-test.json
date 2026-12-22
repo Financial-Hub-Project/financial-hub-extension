@@ -35,7 +35,7 @@
       "cpu": [1, 2],
       "run": ["bun", "test"],
       "errors": "^\\(fail\\)|^error:",
-      "ran": "Ran \\d+ tests",
+      "ran": "Ran [1-9]\\d* tests?",
       "skips": "^\\s*(\\d+ skip)$"
     }
   ],
@@ -46,7 +46,7 @@
       "cpu": [1, 2],
       "run": ["bun", "test", "{files}", "{args}"],
       "errors": "^\\(fail\\)|^error:",
-      "ran": "Ran \\d+ tests",
+      "ran": "Ran [1-9]\\d* tests?",
       "skips": "^\\s*(\\d+ skip)$"
     }
   ]
