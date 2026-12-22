@@ -37,9 +37,12 @@ que estás y solo con la sesión que esa página ya tiene:
 ## Herramientas para colaborar
 
 - **Explorar este bróker** graba, solo en la pestaña actual y solo tras pulsar el botón (permisos
-  `activeTab` y `scripting`), qué llamadas hace la web: rutas con los ids sustituidos, nombres de
-  parámetros y cabeceras, códigos HTTP y la forma de las respuestas (campos y tipos). Nunca guarda
-  valores. Se descarga en tu ordenador y la adjuntas tú a una issue si quieres.
+  `activeTab` y `scripting`), qué llamadas hace la web: rutas, nombres de parámetros y cabeceras,
+  códigos HTTP y la forma de las respuestas (campos y tipos), sin sus valores. Lo que en una ruta o
+  en un nombre no parece vocabulario de la API (ids, ISIN, correos) se sustituye por `{id}`,
+  `{isin}` o `{key}`; un dato que sea una palabra normal, como un nombre propio en una ruta, no se
+  distingue y se queda. El mapa se descarga en tu ordenador: **revísalo** antes de adjuntarlo a una
+  issue, que es pública.
 - **Copiar informe para una issue** copia la versión, el bróker, el paso, el mensaje de error, los
   recuentos, la estructura y las etiquetas fijas del bróker (tipo de operación, divisa…). Nunca
   importes, fechas, nombres ni referencias.
@@ -47,11 +50,20 @@ que estás y solo con la sesión que esa página ya tiene:
 ## Nunca
 
 - Nunca lee, guarda ni envía tu contraseña, tu PIN ni códigos de un solo uso.
-- Nunca envía tu sesión ni tu token del bróker a ningún sitio: se quedan en la web del bróker.
+- Nunca envía tu sesión ni tu token del bróker a Financial Hub ni a terceros: el adaptador los usa en
+  la pestaña del bróker y solo contra la API del propio bróker, como hace su web.
 - Nunca envía más de lo que Financial Hub necesita: ni números de cuenta, ni DNI, ni dirección.
 - Nunca se ejecuta por su cuenta en páginas distintas de las webs de los brókers soportados y la
   página de importación de Financial Hub (ver `manifest.json`); en cualquier otra web solo actúa
   **Explorar**, y solo en la pestaña actual cuando lo pulsas.
+
+## Uso limitado
+
+Los datos que lee la extensión solo se usan para la importación que pides. No se venden ni se ceden
+a terceros, ni se usan para publicidad o para valorar tu solvencia, y nadie los lee salvo que tú lo
+pidas o lo exija la ley.
+
+## Última barrera
 
 La extensión rechaza, antes de guardarlo o enviarlo, cualquier paquete con una clave como `token`,
 `authorization`, `password` o `cookie`, o con un valor que parezca un token, para que un fallo de

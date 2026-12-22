@@ -122,7 +122,8 @@ Financial Hub.
      MyInvestor), nunca copiando la respuesta de la API entera.
 5. **Conéctalo en `manifest.json`**: una entrada en `content_scripts` para las páginas del bróker
    (y el `hook.js` opcional con `"world": "MAIN"` y `"run_at": "document_start"`), y
-   `host_permissions` para las páginas y el host de la API.
+   `host_permissions` solo para las páginas. El host de la API no hace falta: el content script la
+   llama con las reglas CORS de la página, igual que la web del bróker.
 6. **Añade su comprobación de forma** (incluida su `version`) en `SHAPES` de `src/validate.js` y un
    test en `test/` con un paquete sintético (valores inventados, nunca tus datos reales).
 7. **Escribe su guía** en `docs/brokers/<id>.md` a partir de `docs/brokers/_plantilla.md` y añádelo a
@@ -167,7 +168,8 @@ chrome.storage.local.set({ origin: 'http://localhost:3000' }); // volver: chrome
 ```
 
 Solo se aceptan `https://financial-hub.es` y `http://localhost` con cualquier puerto
-(`src/origins.js`); cualquier otro valor se ignora y la extensión vuelve a Financial Hub.
+(`src/origins.js`); cualquier otro valor se ignora y la extensión vuelve a Financial Hub. El paquete
+de la tienda ([docs/chrome-web-store.md](docs/chrome-web-store.md)) no tiene acceso a `localhost`.
 
 ## Arreglar lo que falle
 

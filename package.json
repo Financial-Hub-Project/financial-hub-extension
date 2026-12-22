@@ -13,6 +13,7 @@
     "test": "bun test",
     "validate": "bun scripts/validate-bundle.mjs",
     "announce": "bun scripts/announce-version.mjs",
-    "scan": "bun scripts/scan-data.mjs"
+    "scan": "bun scripts/scan-data.mjs",
+    "package": "bun scripts/package.mjs"
   }
 }
