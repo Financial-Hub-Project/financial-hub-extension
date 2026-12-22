@@ -11,15 +11,14 @@ export function startRecording() {
   const state = { records: [] };
   window.__fhExplorer = state;
 
-  // Ids, ISINs, uuids and long tokens in a path become placeholders.
+  // Path segments, object keys and query names stay only when they read like the API's own words
+  // (`orders`, `v2`, `settlementDate`): a web app may put a user's value (an id, an e-mail) there.
+  // A value that is itself a plain word cannot be told apart, so the user reviews the map.
+  const ISIN = /^[A-Z]{2}[A-Z0-9]{9}\d$/;
+  const isWord = (text) => /^[A-Za-z_$][\w$-]{0,39}$/.test(text) && !/\d{3}/.test(text) && !ISIN.test(text);
   const segment = (part) =>
-    /^\d+$/.test(part)
-      ? '{id}'
-      : /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(part)
-        ? '{isin}'
-        : /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(part) || part.length > 24
-          ? '{id}'
-          : part;
+    ISIN.test(part) ? '{isin}' : part === '' || (part.length <= 24 && isWord(part)) ? part : '{id}';
+  const field = (name) => (isWord(name) ? name : '{key}');
   const shape = (value, depth = 0) => {
     if (depth > 8) return '…';
     if (value === null) return 'null';
@@ -29,12 +28,12 @@ export function startRecording() {
       for (const item of value.slice(0, 50))
         if (item && typeof item === 'object' && !Array.isArray(item)) {
           objects = true;
-          for (const [key, child] of Object.entries(item)) merged[key] ??= shape(child, depth + 1);
+          for (const [key, child] of Object.entries(item)) merged[field(key)] ??= shape(child, depth + 1);
         }
       return value.length ? [objects ? merged : shape(value[0], depth + 1)] : [];
     }
     if (typeof value === 'object')
-      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, shape(v, depth + 1)]));
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [field(k), shape(v, depth + 1)]));
     if (typeof value === 'string') return DATE.test(value) ? 'date' : 'string';
     return typeof value;
   };
@@ -56,7 +55,7 @@ export function startRecording() {
     state.records.push({
       method: String(method || 'GET').toUpperCase(),
       path: `${parsed.origin}${parsed.pathname.split('/').map(segment).join('/')}`,
-      query: [...parsed.searchParams.keys()],
+      query: [...new Set([...parsed.searchParams.keys()].map(field))],
       // Header names only: they tell how the page authenticates, never with what.
       requestHeaders: headers.map((name) => name.toLowerCase()),
       requestBody: typeof body === 'string' ? parse(body) : null,
