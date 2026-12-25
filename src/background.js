@@ -473,7 +473,8 @@ const handlers = {
   async 'take-bundle'(message, sender) {
     const found = await readOfPage(sender, (_run, broker) => broker.importBroker === message.broker);
     if (!found) return {};
-    return { bundle: found.run.bundle, bundleMessage: found.broker.bundleMessage, runId: found.run.id };
+    const url = deliveryUrl(await configuredOrigin(), found.run);
+    return { bundle: found.run.bundle, bundleMessage: found.broker.bundleMessage, runId: found.run.id, url };
   },
 
   /** From that same page: the bundle of this read was dispatched in it. */

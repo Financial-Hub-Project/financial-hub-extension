@@ -16,12 +16,25 @@ const BRIDGE_TIMEOUT_MS = 45_000;
 const handed = new Set();
 const confirmHanded = (runId) => chrome.runtime.sendMessage({ type: 'bundle-handed', runId }).catch(() => {});
 
+/** Whether this page still is the import page of `url`: the site can move to another portfolio
+ * without reloading while the bundle is on its way. */
+function isAt(url) {
+  const read = new URL(url);
+  const page = new URL(window.location.href);
+  return (
+    page.pathname.replace(/\/$/, '') === read.pathname &&
+    !page.searchParams.has('sesion') &&
+    ['modo', 'cartera'].every((key) => page.searchParams.get(key) === read.searchParams.get(key))
+  );
+}
+
 window.addEventListener('message', async (event) => {
   if (event.source !== window || event.origin !== window.location.origin) return;
   if (event.data?.type !== READY || typeof event.data.broker !== 'string') return;
   const pending = await chrome.runtime.sendMessage({ type: 'take-bundle', broker: event.data.broker });
   if (!pending?.bundle) return;
-  const { bundle, bundleMessage, runId } = pending;
+  const { bundle, bundleMessage, runId, url } = pending;
+  if (!isAt(url)) return;
   if (handed.has(runId)) return void confirmHanded(runId);
   const onDispatched = (own) => {
     if (own.source !== window || own.data?.type !== bundleMessage || own.data.runId !== runId) return;

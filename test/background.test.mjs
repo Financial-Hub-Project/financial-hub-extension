@@ -154,7 +154,7 @@ test('a read is delivered only once the page confirms it, survives a lost answer
   const run = await deliver();
   assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`]);
   const page = await deliveryPage();
-  const answer = { bundle: valid, bundleMessage: 'financial-hub:myinvestor-api-bundle', runId: run.id };
+  const answer = { bundle: valid, bundleMessage: 'financial-hub:myinvestor-api-bundle', runId: run.id, url: env.created[0] };
   // The page reloads before the answer arrives: the bundle is still there for the next request.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     assert.deepEqual(await takeBundle(page), answer);
@@ -491,51 +491,103 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
   assert.deepEqual(structuredClone(await replyPromise), { ok: true, data: { signedIn: true, portfolios: [] } });
 });
 
-test('financial-hub.js confirms a read only after its page received it, and hands it once', async () => {
+const PORTFOLIO_A = 'pf_0123456789abcdef0123456789abcdef';
+const PORTFOLIO_B = 'pf_fedcba9876543210fedcba9876543210';
+const importUrlOf = (id) => `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=actualizar&cartera=${id}`;
+
+/**
+ * The real content script in a page that listens like the import page. `queue` holds the posted
+ * messages until `flush` dispatches them, as the browser does; `answers` resolves each
+ * `take-bundle` when the test says so.
+ */
+async function handoffPage(url = importUrlOf(PORTFOLIO_A)) {
   const vm = await import('node:vm');
   const script = new vm.Script(readFileSync(new URL('../src/financial-hub.js', import.meta.url), 'utf8'));
-  for (const alive of [true, false]) {
-    const listeners = new Set();
-    const sent = [];
-    const received = [];
-    const fakeWindow = {
-      location: { origin: DEFAULT_ORIGIN },
-      addEventListener: (_type, fn) => listeners.add(fn),
-      removeEventListener: (_type, fn) => listeners.delete(fn),
-      // A page that is reloading never dispatches the message.
-      postMessage: (data) => alive && queueMicrotask(() => dispatch(data)),
-    };
-    const dispatch = (data) => {
-      if (data.type === 'financial-hub:myinvestor-api-bundle') received.push(data.bundle);
-      for (const fn of [...listeners]) fn({ source: fakeWindow, origin: DEFAULT_ORIGIN, data });
-    };
-    script.runInNewContext({
-      window: fakeWindow,
-      crypto: globalThis.crypto,
-      setTimeout: () => 0,
-      clearTimeout: () => {},
-      chrome: {
-        runtime: {
-          onMessage: { addListener() {} },
-          async sendMessage(message) {
-            sent.push(`${message.type}:${message.runId ?? message.broker} ${received.length}`);
-            if (message.type !== 'take-bundle') return {};
-            return { bundle: valid, bundleMessage: 'financial-hub:myinvestor-api-bundle', runId: 'r1' };
-          },
+  const page = { listeners: [], queue: [], received: [], confirmed: [], answers: [] };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 2));
+  const fakeWindow = {
+    get location() {
+      return new URL(page.url);
+    },
+    addEventListener: (_type, fn) => page.listeners.push(fn),
+    removeEventListener: (_type, fn) => page.listeners.splice(page.listeners.indexOf(fn), 1),
+    postMessage: (data) => page.queue.push(data),
+  };
+  const dispatch = (data) => {
+    let stopped = false;
+    const event = { source: fakeWindow, origin: DEFAULT_ORIGIN, data, stopImmediatePropagation: () => (stopped = true) };
+    for (const fn of [...page.listeners]) if (!stopped) fn(event);
+  };
+  page.url = url;
+  script.runInNewContext({
+    window: fakeWindow,
+    URL,
+    crypto: globalThis.crypto,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    chrome: {
+      runtime: {
+        onMessage: { addListener() {} },
+        sendMessage(message) {
+          if (message.type === 'take-bundle') return new Promise((resolve) => page.answers.push(resolve));
+          page.confirmed.push(`${message.type}:${message.runId}`);
+          return Promise.resolve({});
         },
       },
+    },
+  });
+  // The page's own listener comes after the script's, injected before the page runs.
+  page.listeners.push(({ data }) => data.type === 'financial-hub:myinvestor-api-bundle' && page.received.push(data.bundle));
+  page.ask = async () => {
+    dispatch({ type: 'financial-hub:import-ready', broker: 'myinvestor' });
+    await settle();
+  };
+  page.answer = async () => {
+    page.answers.shift()({
+      bundle: valid, bundleMessage: 'financial-hub:myinvestor-api-bundle', runId: 'r1', url: importUrlOf(PORTFOLIO_A),
     });
-    const ready = async () => {
-      dispatch({ type: 'financial-hub:import-ready', broker: 'myinvestor' });
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    };
-    await ready();
-    assert.deepEqual(sent, alive ? ['take-bundle:myinvestor 0', 'bundle-handed:r1 1'] : ['take-bundle:myinvestor 0']);
-    if (!alive) continue;
-    // The confirmation was lost and the page asks again: it is confirmed again, not handed again.
-    await ready();
-    assert.deepEqual(received, [valid]);
-    assert.equal(sent.at(-1), 'bundle-handed:r1 1');
+    await settle();
+  };
+  page.flush = async () => {
+    for (const data of page.queue.splice(0)) dispatch(data);
+    await settle();
+  };
+  return page;
+}
+
+test('financial-hub.js confirms a read only after its page received it, and hands it once', async () => {
+  const page = await handoffPage();
+  await page.ask();
+  await page.answer();
+  assert.deepEqual([page.received, page.confirmed], [[], []]); // posted, not dispatched yet
+  await page.flush();
+  assert.deepEqual([page.received, page.confirmed], [[valid], ['bundle-handed:r1']]);
+  // The confirmation was lost and the page asks again: it is confirmed again, not handed again.
+  await page.ask();
+  await page.answer();
+  await page.flush();
+  assert.deepEqual([page.received, page.confirmed], [[valid], ['bundle-handed:r1', 'bundle-handed:r1']]);
+});
+
+test('financial-hub.js posts nothing if the page moved to another destination before the answer', async () => {
+  for (const elsewhere of [
+    importUrlOf(PORTFOLIO_B),
+    `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`,
+    `${DEFAULT_ORIGIN}/carteras/importar?sesion=12`,
+    `${DEFAULT_ORIGIN}/carteras`,
+  ]) {
+    const page = await handoffPage();
+    await page.ask();
+    page.url = elsewhere;
+    await page.answer();
+    await page.flush();
+    assert.deepEqual([page.received, page.confirmed], [[], []], elsewhere);
+    // Back on its portfolio, the read is still there to be handed.
+    page.url = importUrlOf(PORTFOLIO_A);
+    await page.ask();
+    await page.answer();
+    await page.flush();
+    assert.deepEqual([page.received, page.confirmed], [[valid], ['bundle-handed:r1']], elsewhere);
   }
 });
 
