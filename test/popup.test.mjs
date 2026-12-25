@@ -10,6 +10,9 @@ function exercisePopup(scenario) {
   const fail = (error) => { document.documentElement.dataset.failure ??= String(error); };
   addEventListener('error', (event) => fail(event.message));
   addEventListener('unhandledrejection', (event) => fail(event.reason));
+  // Recent, so the range itself needs no signature.
+  const opened = Date.now();
+  const daysAgo = (days) => new Date(opened - days * 86_400_000).toISOString().slice(0, 10);
   const starts = [];
   const calls = [];
   let respond;
@@ -22,7 +25,7 @@ function exercisePopup(scenario) {
         if (message.type === 'version-status') return { status: blocked ? 'unsupported' : 'current' };
         if (message.type === 'fh-status') return { connected: true, signedIn: true, portfolios: [{ id: 'demo',
           coverage: scenario === 'unknown' ? null : { marginDays: 7,
-          families: ['cash', 'funds'].map((family) => ({ family, importedThrough: '2026-01-12' })) } }] };
+          families: ['cash', 'funds'].map((family) => ({ family, importedThrough: daysAgo(10) })) } }] };
         if (message.type === 'status' && scenario === 'waiting') return { run: { id: 'r1', broker: 'myinvestor',
           status: 'waiting', startedAt: Date.now(), updatedAt: Date.now(), lines: ['A la espera'], bundle: '{}' } };
         if (message.type === 'open-delivery' || message.type === 'cancel') { calls.push(message); return {}; }
@@ -68,7 +71,7 @@ function exercisePopup(scenario) {
       download.click();
       const request = starts[0];
       check(starts.length === 1 && request.purpose === 'sync' && request.portfolioId === 'demo'
-        && request.from === '2026-01-05' && request.history?.families.join() === 'stocks' && request.mode === 'update' && request.tabId === 7 && request.broker === 'myinvestor', 'invalid update');
+        && request.from === daysAgo(17) && request.history?.families.join() === 'stocks' && request.mode === 'update' && request.tabId === 7 && request.broker === 'myinvestor', 'invalid update');
       respond({ ok: false, error: 'offline' });
       await scheduler.yield();
       check(!sync.disabled && !download.disabled && !button('notice').hidden, 'cannot retry a rejected start');
