@@ -43,8 +43,24 @@ const isDay = (value) =>
   !Number.isNaN(Date.parse(`${value}T00:00:00Z`)) &&
   shiftDay(value, 0) === value;
 
-/** A valid calendar day no later than today, or null. */
-const validDayUpTo = (value, today) => (isDay(value) && value <= today ? value : null);
+/** What a read brings, by the family names of Financial Hub's coverage. */
+const READ_FAMILIES = ['cash', 'funds', 'stocks'];
+
+/**
+ * Where a portfolio's coverage lets an update start, or null when it does not say: `edge` is the
+ * last imported day of the family furthest behind, `from` leaves the coverage's margin before it
+ * and `missing` lists what was never imported.
+ */
+function startOf(coverage, today) {
+  const { families, marginDays } = coverage ?? {};
+  if (!Array.isArray(families) || !Number.isInteger(marginDays) || marginDays < 0) return null;
+  if (!families.every((item) => isDay(item?.importedThrough))) return null;
+  const missing = READ_FAMILIES.filter((name) => !families.some((item) => item.family === name));
+  if (!families.length) return { missing };
+  const edge = families.map((item) => item.importedThrough).sort()[0];
+  const from = shiftDay(edge, -marginDays);
+  return from <= today ? { edge, from, missing } : null;
+}
 
 /**
  * The days to read for a mode, and whether the broker will ask for a PSD2 signature (more than
@@ -53,11 +69,15 @@ const validDayUpTo = (value, today) => (isDay(value) && value <= today ? value :
  * - "new": reads automatically from `defaultNewFrom` (2018-01-01) unless a manual `from` is given.
  * - "update":
  *   1. If `since` is true, starts `OVERLAP_DAYS` before the manually picked `from`.
- *   2. Else starts at the target portfolio's `coverage.recommendedFrom`: Financial Hub derives it
- *      from the movements that portfolio already has, so a read that was never applied does not
- *      move it. A portfolio with nothing imported needs the whole history.
+ *   2. Else starts from the target portfolio's `coverage`: Financial Hub derives it from the
+ *      movements that portfolio already has, so a read that was never applied does not move it.
+ *      See `startOf`. A portfolio without imported cash needs the whole history.
  *   3. Else the start is `unknown`: an update must not guess it, and only a test download uses the
  *      last `recentDays` returned.
+ *
+ * `missing` names the families the portfolio never imported. The coverage cannot tell "never
+ * imported" from "the account has none", so for orders `history` asks the adapter to look for
+ * older ones (listing them needs no signature) and to read everything if it finds any.
  */
 export function rangeFor({
   mode,
@@ -68,9 +88,11 @@ export function rangeFor({
   coverage,
   defaultNewFrom = DEFAULT_NEW_FROM,
 }) {
-  const range = (start, overlap = null, unknown = false) => {
+  const covered = mode === 'update' ? startOf(coverage, today) : null;
+  const missing = covered?.missing ?? [];
+  const range = (start, overlap = null, { unknown = false, history = null } = {}) => {
     const needsSignature = daysBetween(start, today) > recentDays - 1;
-    return { from: start, to: today, signature: needsSignature, needsSignature, overlap, unknown };
+    return { from: start, to: today, signature: needsSignature, needsSignature, overlap, unknown, missing, history };
   };
 
   if (mode === 'new') {
@@ -87,10 +109,12 @@ export function rangeFor({
     return range(shiftDay(from, -OVERLAP_DAYS), { edge: from, source: 'picked' });
   }
 
-  const covered = validDayUpTo(coverage?.recommendedFrom, today);
-  if (covered) return range(covered, { edge: covered, source: 'coverage' });
-  if (coverage?.families?.length === 0) return range(defaultNewFrom, { edge: null, source: 'empty' });
-  return range(shiftDay(today, -(recentDays - 1)), null, true);
+  if (missing.includes('cash')) return range(defaultNewFrom, { edge: null, source: 'missing' });
+  if (covered)
+    return range(covered.from, { edge: covered.edge, source: 'coverage' }, {
+      history: missing.length ? { from: defaultNewFrom, families: missing } : null,
+    });
+  return range(shiftDay(today, -(recentDays - 1)), null, { unknown: true });
 }
 
 /** Financial Hub's import page for a read it has to collect. An update names its portfolio: the

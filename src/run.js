@@ -3,13 +3,13 @@
 //
 //   running ──▶ preview ──▶ applied       (sync via FH bridge: inline confirm & apply)
 //      │   ├──▶ delivered                 (sync via FH review page)
-//      │   ├──▶ waiting ──▶ delivered     (sync via the import page, once it collects the bundle)
+//      │   ├──▶ waiting ──▶ delivered     (sync via the import page, once the bundle reached it)
 //      │   ├──▶ ready ──▶ saved           (download: the popup saved the bundle)
 //      │   ├──▶ cancelled                 (user cancelled the read)
 //      └──────▶ failed                    (with a failure report without values)
 //
 // Only a bundle that passed `validateBundle` is ever kept: in `ready` until the popup saves it, and
-// in `waiting` until the import page collects it or the user discards it.
+// in `waiting` until it reaches the import page or the user discards it.
 
 import { validateBundle } from './validate.js';
 
@@ -180,12 +180,11 @@ export function waiting(run, bundle, now) {
   return { ...run, status: 'waiting', bundle, lines: withLine(run, line), updatedAt: now };
 }
 
-/** The import page collected the bundle of a waiting read. */
-export function collected(run, now) {
-  const line =
-    run.mode === 'new'
-      ? 'Financial Hub ha recogido la lectura: crea la cartera nueva y revisa la vista previa.'
-      : 'Financial Hub ha recogido la lectura: comprueba la cartera que actualizas y revisa la vista previa.';
+/** The bundle of a waiting read reached the import page. The page does not say what it did with
+ * it, so the user is told what to look for there. */
+export function handed(run, now) {
+  const target = run.mode === 'new' ? 'el nombre de la cartera nueva' : 'la cartera que actualizas';
+  const line = `Lectura entregada a la página de importación. Comprueba allí el fichero y ${target}, y revisa la vista previa. Si el fichero no aparece, vuelve a leer.`;
   return delivered(run, { line }, now);
 }
 

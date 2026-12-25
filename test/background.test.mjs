@@ -46,6 +46,7 @@ const env = {
   updated: [],
   fhTabs: [],
   tabAnswer: null,
+  collectRequest: null,
   bridgeResponder: null,
   createFails: false,
 };
@@ -73,7 +74,10 @@ globalThis.chrome = {
       return found;
     },
     async sendMessage(tabId, message) {
-      if (message.type === 'collect') return env.tabAnswer;
+      if (message.type === 'collect') {
+        env.collectRequest = message;
+        return env.tabAnswer;
+      }
       if (message.type === 'fh-bridge') return env.bridgeResponder ? env.bridgeResponder(message, tabId) : null;
       return null;
     },
@@ -108,7 +112,21 @@ const importPage = (origin = DEFAULT_ORIGIN, path = '/carteras/importar?broker=m
 });
 
 const readState = async () => (await send({ type: 'status', broker: 'myinvestor' }, popup)).run;
-const takeBundle = (sender = importPage()) => send({ type: 'take-bundle', broker: 'myinvestor' }, sender);
+/** The import page as the tab the extension opened (or moved) for the read. */
+const deliveryPage = async () => {
+  const { deliveryTabId } = await readState();
+  const tab = env.fhTabs.find((item) => item.id === deliveryTabId);
+  return { tab: { id: tab.id }, frameId: 0, origin: new URL(tab.url).origin, url: tab.url };
+};
+const takeBundle = async (sender) =>
+  send({ type: 'take-bundle', broker: 'myinvestor' }, sender ?? (await deliveryPage()));
+/** Takes the bundle and confirms it reached the page, as the content script does. */
+async function collect(sender) {
+  const page = sender ?? (await deliveryPage());
+  const answer = await takeBundle(page);
+  if (answer.bundle) await send({ type: 'bundle-handed', runId: answer.runId }, page);
+  return answer;
+}
 
 /** Runs a sync read up to the delivery of its bundle, as the popup and the adapter do. */
 async function deliver(mode = 'new', portfolioId = null, bundle = valid) {
@@ -132,20 +150,101 @@ beforeEach(() => {
   env.createFails = false;
 });
 
-test('a read is delivered only once the import page collects it, and leaves no date in the browser', async () => {
-  await deliver();
+test('a read is delivered only once the page confirms it, survives a lost answer and leaves no date behind', async () => {
+  const run = await deliver();
   assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`]);
-  const waiting = await readState();
-  assert.equal(waiting.status, 'waiting');
-  assert.doesNotMatch(waiting.lines.at(-1), /ha recogido/);
+  const page = await deliveryPage();
+  const answer = { bundle: valid, bundleMessage: 'financial-hub:myinvestor-api-bundle', runId: run.id };
+  // The page reloads before the answer arrives: the bundle is still there for the next request.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    assert.deepEqual(await takeBundle(page), answer);
+    assert.equal((await readState()).status, 'waiting');
+  }
 
-  assert.deepEqual(await takeBundle(), { bundle: valid, bundleMessage: 'financial-hub:myinvestor-api-bundle' });
+  // Only that read, from its own page, can be confirmed.
+  await send({ type: 'bundle-handed', runId: 'another-read' }, page);
+  await send({ type: 'bundle-handed', runId: run.id }, { ...page, tab: { id: FH_TAB_ID } });
+  await send({ type: 'bundle-handed', runId: run.id }, brokerTab);
+  assert.equal((await readState()).status, 'waiting');
+  await send({ type: 'bundle-handed', runId: run.id }, page);
   const taken = await readState();
   assert.equal(taken.status, 'delivered');
-  assert.match(taken.lines.at(-1), /ha recogido/);
   assert.equal(taken.bundle, undefined);
   assert.equal(env.local.data.size, 0);
-  assert.deepEqual(await takeBundle(), {});
+
+  // Confirming again changes nothing, and nothing is handed twice.
+  await send({ type: 'bundle-handed', runId: run.id }, page);
+  assert.deepEqual(await readState(), taken);
+  assert.deepEqual(await takeBundle(page), {});
+});
+
+test('only the page opened for a read, on its own portfolio, receives it', async () => {
+  const A = 'pf_0123456789abcdef0123456789abcdef';
+  const B = 'pf_fedcba9876543210fedcba9876543210';
+  const pageOf = (id) => `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=actualizar&cartera=${id}`;
+  env.fhTabs = [{ id: FH_TAB_ID, url: pageOf(B), active: true, windowId: 1 }];
+  await deliver('update', A);
+  const own = await deliveryPage();
+  assert.equal(own.url, pageOf(A));
+  for (const other of [
+    { ...own, tab: { id: FH_TAB_ID }, url: pageOf(B) },
+    { ...own, tab: { id: FH_TAB_ID } }, // same address, another tab
+    { ...own, url: pageOf(B) }, // its tab, moved to another portfolio
+    { ...own, url: `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=actualizar` },
+    { ...own, url: `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva` },
+  ])
+    assert.deepEqual(await takeBundle(other), {}, `${other.tab.id} ${other.url}`);
+
+  // Its tab is gone: the read keeps waiting until the user opens it again.
+  env.fhTabs = env.fhTabs.filter((tab) => tab.id === FH_TAB_ID);
+  assert.deepEqual(await takeBundle({ ...own, tab: { id: FH_TAB_ID }, url: pageOf(B) }), {});
+  assert.equal((await readState()).status, 'waiting');
+  await send({ type: 'open-delivery', broker: 'myinvestor' }, popup);
+  assert.equal((await collect()).bundle, valid);
+  assert.equal((await readState()).status, 'delivered');
+});
+
+test('an update without a chosen portfolio is never uploaded or confirmed: the import page asks for it', async () => {
+  env.fhTabs = [{ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: true, windowId: 1 }];
+  const actions = [];
+  env.bridgeResponder = (message) => {
+    actions.push(message.action);
+    if (message.action === 'status') return { ok: true, data: { signedIn: true, portfolios: [] } };
+    return { ok: true, data: { applyReady: true, blockingCount: 0, sessionId: 's', receiptId: 's', compilationHash: 'h' } };
+  };
+  await deliver('update', null);
+  assert.equal(actions.includes('upload-import'), false);
+  assert.equal((await readState()).status, 'waiting');
+  assert.equal((await deliveryPage()).url, `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=actualizar`);
+  assert.equal((await send({ type: 'confirm-apply', broker: 'myinvestor' }, popup)).ok, false);
+});
+
+test('opening a review leaves an import in progress alone', async () => {
+  const importing = { id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`, active: true, windowId: 1 };
+  env.fhTabs = [importing];
+  env.bridgeResponder = (message) =>
+    message.action === 'status'
+      ? { ok: true, data: { signedIn: true, portfolios: [] } }
+      : { ok: true, data: { applyReady: false, blockingCount: 1, sessionId: '7', reviewUrl: '/carteras/importar?sesion=7' } };
+  await deliver('update', 'pf_0123456789abcdef0123456789abcdef');
+  assert.deepEqual(env.updated, []);
+  assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras/importar?sesion=7`]);
+});
+
+test('the adapter is told which kinds of order the portfolio never imported, and nothing else', async () => {
+  env.tabAnswer = { ok: true };
+  const start = { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode: 'update', from: '2026-08-10', to: '2026-11-07' };
+  for (const [history, sent] of [
+    [{ from: '2018-01-01', families: ['stocks'] }, { from: '2018-01-01', families: ['stocks'] }],
+    [{ from: '2026-08-10', families: ['stocks'] }, null],
+    [{ from: '2018-01-01', families: ['cash', 'other'] }, null],
+    [{ from: 'ayer', families: ['funds'] }, null],
+    [undefined, null],
+  ]) {
+    env.session.data.clear();
+    await send({ ...start, history }, popup);
+    assert.deepEqual(env.collectRequest.history, sent, JSON.stringify(history));
+  }
 });
 
 test('a read whose Financial Hub tab cannot open fails and keeps no bundle', async () => {
@@ -154,7 +253,7 @@ test('a read whose Financial Hub tab cannot open fails and keeps no bundle', asy
   const run = await readState();
   assert.equal(run.status, 'failed');
   assert.equal(run.bundle, undefined);
-  assert.deepEqual(await takeBundle(), {});
+  assert.deepEqual(await takeBundle(importPage()), {});
 });
 
 test('a second sync with the import page already open gets a page that asks for it', async () => {
@@ -170,7 +269,7 @@ test('a second sync with the import page already open gets a page that asks for 
     assert.deepEqual(env.created, [open]);
     assert.deepEqual(env.updated, []);
     assert.equal((await readState()).status, 'waiting');
-    assert.equal((await takeBundle()).bundle, valid);
+    assert.equal((await collect()).bundle, valid);
     assert.equal((await readState()).status, 'delivered');
   }
 });
@@ -187,17 +286,18 @@ test('a read nobody collected is never replaced: it is collected or discarded fi
     assert.match(refused.error, /aún no ha recogido/);
     assert.equal(refused.run.id, first.id);
   }
-  assert.equal((await takeBundle()).bundle, valid);
+  assert.equal((await collect()).bundle, valid);
 
   // Discarding is explicit, drops the bundle, and never rewrites a read that was collected.
   await deliver();
   const second = await readState();
+  const secondPage = await deliveryPage();
   assert.equal((await send({ type: 'cancel', broker: 'myinvestor', runId: first.id }, popup)).run.status, 'waiting');
   assert.equal((await send({ type: 'cancel', broker: 'myinvestor', runId: second.id }, popup)).run.status, 'cancelled');
   assert.equal((await readState()).bundle, undefined);
-  assert.deepEqual(await takeBundle(), {});
+  assert.deepEqual(await takeBundle(secondPage), {});
   const third = await deliver();
-  await takeBundle();
+  await collect();
   assert.equal((await send({ type: 'cancel', broker: 'myinvestor', runId: third.id }, popup)).run.status, 'delivered');
 });
 
@@ -211,7 +311,7 @@ test('going to Financial Hub reopens the page of a waiting read and only focuses
   assert.deepEqual(env.updated, [{ tabId: own.id, active: true, url }]);
 
   env.updated.length = 0;
-  await takeBundle();
+  await collect();
   await send({ type: 'open-delivery', broker: 'myinvestor' }, popup);
   assert.deepEqual(env.updated, [{ tabId: own.id, active: true }]);
 
@@ -241,36 +341,37 @@ test('installing or updating forgets the dates earlier versions kept', async () 
 
 test('take-bundle ignores any sender that is not the top frame of the configured import page', async () => {
   await deliver();
+  const own = await deliveryPage();
   const refused = [
-    importPage('https://evil.example'),
-    importPage('https://financial-hub.es.evil.example'),
-    importPage('http://localhost:3000'),
-    importPage(DEFAULT_ORIGIN, '/cartera'),
-    { ...importPage(), frameId: 3 },
-    { ...importPage(), tab: undefined },
-    { ...importPage(), origin: 'https://evil.example' },
-    { ...importPage(), url: 'not a url' },
+    { ...importPage('https://evil.example'), tab: own.tab },
+    { ...importPage('https://financial-hub.es.evil.example'), tab: own.tab },
+    { ...importPage('http://localhost:3000'), tab: own.tab },
+    { ...importPage(DEFAULT_ORIGIN, '/cartera'), tab: own.tab },
+    { ...own, frameId: 3 },
+    { ...own, tab: undefined },
+    { ...own, origin: 'https://evil.example' },
+    { ...own, url: 'not a url' },
     { ...brokerTab },
   ];
   for (const sender of refused) assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, sender), {});
-  assert.deepEqual(await send({ type: 'take-bundle', broker: 'other' }, importPage()), {});
-  assert.equal(await send({ type: 'take-bundle', broker: 'myinvestor' }, { ...importPage(), id: 'another-extension' }), undefined);
-  assert.equal((await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage())).bundle, valid);
+  assert.deepEqual(await send({ type: 'take-bundle', broker: 'other' }, own), {});
+  assert.equal(await send({ type: 'take-bundle', broker: 'myinvestor' }, { ...own, id: 'another-extension' }), undefined);
+  assert.equal((await collect(own)).bundle, valid);
 });
 
 test('tampered origin falls back to Financial Hub; developer localhost origin isolates delivery', async () => {
   await env.local.set({ origin: 'https://evil.example' });
   await deliver();
   assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`]);
-  assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage('https://evil.example')), {});
-  assert.equal((await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage())).bundle, valid);
+  assert.deepEqual(await takeBundle({ ...importPage('https://evil.example'), tab: (await deliveryPage()).tab }), {});
+  assert.equal((await collect()).bundle, valid);
 
   env.fhTabs = [];
   await env.local.set({ origin: 'http://localhost:3000' });
   await deliver();
   assert.equal(env.created.at(-1), 'http://localhost:3000/carteras/importar?broker=myinvestor&modo=nueva');
-  assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage()), {});
-  assert.equal((await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage('http://localhost:3000'))).bundle, valid);
+  assert.deepEqual(await takeBundle({ ...importPage(), tab: (await deliveryPage()).tab }), {});
+  assert.equal((await collect()).bundle, valid);
 });
 
 test('popup-only messages are refused from tabs, unknown messages ignored, and leaking/foreign bundles rejected', async () => {
@@ -388,6 +489,54 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
     fn({ source: fakeWindow, origin: DEFAULT_ORIGIN, data: { type: 'financial-hub:ext-response', requestId, ok: true, data: { signedIn: true, portfolios: [] } } });
   }
   assert.deepEqual(structuredClone(await replyPromise), { ok: true, data: { signedIn: true, portfolios: [] } });
+});
+
+test('financial-hub.js confirms a read only after its page received it, and hands it once', async () => {
+  const vm = await import('node:vm');
+  const script = new vm.Script(readFileSync(new URL('../src/financial-hub.js', import.meta.url), 'utf8'));
+  for (const alive of [true, false]) {
+    const listeners = new Set();
+    const sent = [];
+    const received = [];
+    const fakeWindow = {
+      location: { origin: DEFAULT_ORIGIN },
+      addEventListener: (_type, fn) => listeners.add(fn),
+      removeEventListener: (_type, fn) => listeners.delete(fn),
+      // A page that is reloading never dispatches the message.
+      postMessage: (data) => alive && queueMicrotask(() => dispatch(data)),
+    };
+    const dispatch = (data) => {
+      if (data.type === 'financial-hub:myinvestor-api-bundle') received.push(data.bundle);
+      for (const fn of [...listeners]) fn({ source: fakeWindow, origin: DEFAULT_ORIGIN, data });
+    };
+    script.runInNewContext({
+      window: fakeWindow,
+      crypto: globalThis.crypto,
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      chrome: {
+        runtime: {
+          onMessage: { addListener() {} },
+          async sendMessage(message) {
+            sent.push(`${message.type}:${message.runId ?? message.broker} ${received.length}`);
+            if (message.type !== 'take-bundle') return {};
+            return { bundle: valid, bundleMessage: 'financial-hub:myinvestor-api-bundle', runId: 'r1' };
+          },
+        },
+      },
+    });
+    const ready = async () => {
+      dispatch({ type: 'financial-hub:import-ready', broker: 'myinvestor' });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    await ready();
+    assert.deepEqual(sent, alive ? ['take-bundle:myinvestor 0', 'bundle-handed:r1 1'] : ['take-bundle:myinvestor 0']);
+    if (!alive) continue;
+    // The confirmation was lost and the page asks again: it is confirmed again, not handed again.
+    await ready();
+    assert.deepEqual(received, [valid]);
+    assert.equal(sent.at(-1), 'bundle-handed:r1 1');
+  }
 });
 
 test('bridge upload with blocking issues reuses FH tab at reviewUrl without keeping the bundle', async () => {

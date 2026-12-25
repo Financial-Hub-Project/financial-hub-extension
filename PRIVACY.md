@@ -26,9 +26,9 @@ que estás y solo con la sesión que esa página ya tiene:
 
 - **Mientras lee** (almacenamiento de sesión, que se borra al cerrar el navegador): el estado de la
   lectura y sus mensajes, para que puedas cerrar el popup y ver al reabrirlo en qué va o qué falló;
-  el paquete ya validado, hasta que Financial Hub lo recoge o lo descartas o, si lo descargas, hasta
-  que el popup lo guarda en tu ordenador; y, si algo falla, el informe sin valores de abajo. Un paquete que no
-  pasa la validación no se guarda.
+  el paquete ya validado, hasta que llega a la página de Financial Hub abierta para él o lo descartas
+  o, si lo descargas, hasta que el popup lo guarda en tu ordenador; y, si algo falla, el informe sin
+  valores de abajo. Un paquete que no pasa la validación no se guarda.
 - **Entre usos**: nada de tu cuenta ni de tus lecturas. Desde qué día hay que leer lo dice Financial
   Hub, a partir de lo ya importado en la cartera que eliges. La fecha que guardaban versiones
   anteriores se borra al actualizar la extensión.

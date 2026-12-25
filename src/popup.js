@@ -134,6 +134,10 @@ function unknownStart() {
   return `Financial Hub no ha podido decir hasta qué día llega esta cartera: vuelve a abrir esta ventana, ${pick}.`;
 }
 
+const FAMILY_NAMES = { cash: 'efectivo', funds: 'fondos', stocks: 'acciones ni ETF' };
+/** «no tiene fondos ni acciones ni ETF importados» */
+const missingText = (missing) => `Esta cartera no tiene ${missing.map((name) => FAMILY_NAMES[name]).join(' ni ')} importados`;
+
 function setMode(mode) {
   currentMode = mode === 'new' ? 'new' : 'update';
   $('tab-update').setAttribute('aria-selected', String(currentMode === 'update'));
@@ -166,6 +170,9 @@ function refresh() {
       badge.className = 'badge warn';
       badge.textContent = 'Falta saber desde qué día leer';
       note.textContent = unknownStart();
+    } else if (!range.needsSignature && range.history) {
+      badge.className = 'badge warn';
+      badge.textContent = `Desde ${showDay(range.from)} · Puede pedir firma en la app`;
     } else if (!range.needsSignature) {
       badge.className = 'badge ok';
       badge.textContent = `Desde ${showDay(range.from)} · Sin firma en el móvil`;
@@ -174,15 +181,15 @@ function refresh() {
       badge.textContent = `Desde ${showDay(range.from)} · >${broker.recentDays} días · Pedirá firma en la app`;
     }
     if (!range.error && !range.unknown) {
-      const margin = range.portfolio?.coverage?.marginDays;
+      const missing = range.missing.length ? missingText(range.missing) : null;
       if (range.overlap.source === 'coverage') {
-        note.textContent = Number.isFinite(margin)
-          ? `Rango calculado por Financial Hub (incluye ${margin} días de margen). Lo ya importado no se duplica.`
-          : 'Rango calculado por Financial Hub según tus últimos datos. Lo ya importado no se duplica.';
-      } else if (range.overlap.source === 'empty') {
-        note.textContent = 'Esta cartera aún no tiene nada importado: se leerá todo el historial.';
+        note.textContent = missing
+          ? `${missing}: se comprobará si la cuenta los tiene. Si hay anteriores a esa fecha, se leerá todo el historial y MyInvestor pedirá tu firma. Puedes elegir otra fecha en «Opciones avanzadas».`
+          : `Desde lo último importado (${showDay(range.overlap.edge)}), con ${range.portfolio.coverage.marginDays} días de margen. Lo ya importado no se duplica.`;
+      } else if (range.overlap.source === 'missing') {
+        note.textContent = `${missing}: se leerá todo el historial. Puedes elegir otra fecha en «Opciones avanzadas».`;
       } else {
-        note.textContent = `Fecha manual: se leerá desde ${showDay(range.from)} (${OVERLAP_DAYS} días antes del ${showDay(range.overlap.edge)}).`;
+        note.textContent = `Fecha manual: se leerá desde ${showDay(range.from)} (${OVERLAP_DAYS} días antes del ${showDay(range.overlap.edge)}).${missing ? ` ${missing}: lo anterior a esa fecha no se leerá.` : ''}`;
       }
     }
   } else {
@@ -321,6 +328,7 @@ async function start(purpose) {
       mode: range.mode,
       from: range.from,
       to: range.to,
+      history: range.history,
       portfolioId: range.portfolioId,
     })
     .catch((error) => ({ ok: false, error: String(error.message ?? error) }));

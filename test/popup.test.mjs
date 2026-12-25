@@ -21,7 +21,8 @@ function exercisePopup(scenario) {
       async sendMessage(message) {
         if (message.type === 'version-status') return { status: blocked ? 'unsupported' : 'current' };
         if (message.type === 'fh-status') return { connected: true, signedIn: true, portfolios: [{ id: 'demo',
-          coverage: scenario === 'unknown' ? null : { recommendedFrom: '2026-01-05', marginDays: 7, families: [{ family: 'cash' }] } }] };
+          coverage: scenario === 'unknown' ? null : { marginDays: 7,
+          families: ['cash', 'funds'].map((family) => ({ family, importedThrough: '2026-01-12' })) } }] };
         if (message.type === 'status' && scenario === 'waiting') return { run: { id: 'r1', broker: 'myinvestor',
           status: 'waiting', startedAt: Date.now(), updatedAt: Date.now(), lines: ['A la espera'], bundle: '{}' } };
         if (message.type === 'open-delivery' || message.type === 'cancel') { calls.push(message); return {}; }
@@ -60,12 +61,14 @@ function exercisePopup(scenario) {
     }
     if (blocked) sync.click();
     else {
+      check(button('range-note').textContent.includes('acciones'), 'a kind never imported is not mentioned');
+      check(!button('range-badge').textContent.includes('Sin firma'), 'promises no signature before looking');
       sync.click();
       check(sync.disabled && download.disabled, 'actions still enabled while starting');
       download.click();
       const request = starts[0];
       check(starts.length === 1 && request.purpose === 'sync' && request.portfolioId === 'demo'
-        && request.from === '2026-01-05' && request.mode === 'update' && request.tabId === 7 && request.broker === 'myinvestor', 'invalid update');
+        && request.from === '2026-01-05' && request.history?.families.join() === 'stocks' && request.mode === 'update' && request.tabId === 7 && request.broker === 'myinvestor', 'invalid update');
       respond({ ok: false, error: 'offline' });
       await scheduler.yield();
       check(!sync.disabled && !download.disabled && !button('notice').hidden, 'cannot retry a rejected start');
