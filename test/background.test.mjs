@@ -100,10 +100,10 @@ const importPage = (origin = DEFAULT_ORIGIN, path = '/carteras/importar?broker=m
 });
 
 /** Runs a sync read up to the delivery of its bundle, as the popup and the adapter do. */
-async function deliver(mode = 'new', portfolioId = null) {
+async function deliver(mode = 'new', portfolioId = null, account = undefined) {
   env.tabAnswer = { ok: true };
   const started = await send(
-    { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode, from: '2026-08-10', to: '2026-11-07', portfolioId },
+    { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode, from: '2026-08-10', to: '2026-11-07', portfolioId, account },
     popup,
   );
   assert.equal(started.run.status, 'running');
@@ -300,4 +300,98 @@ test('bridge upload with blocking issues reuses FH tab at reviewUrl without stor
   assert.deepEqual(env.updated, [{ tabId: FH_TAB_ID, active: true, url: `${DEFAULT_ORIGIN}/carteras/importar?sesion=sess-2` }]);
   assert.equal(env.session.data.has('pending'), false);
   assert.equal(env.local.data.has('lastTo:myinvestor'), false);
+});
+
+// The bundle goes back with the mark of the account the read was started with, so Financial Hub
+// can refuse it when another one is signed in by then.
+const MARK_A = `fha_${'a'.repeat(40)}`;
+const MARK_B = `fha_${'b'.repeat(40)}`;
+const fhTab = () => ({ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: false, windowId: 1 });
+
+/** Financial Hub with one account signed in, as its bridge answers: records what it is asked. */
+function hub(signedInMark, calls = []) {
+  env.fhTabs = [fhTab()];
+  env.bridgeResponder = ({ action, payload }) => {
+    calls.push({ action, payload });
+    if (action === 'status') return { ok: true, data: { signedIn: true, portfolios: [], account: signedInMark } };
+    if (payload.account !== signedInMark) return { ok: false, error: 'Otra cuenta.', errorCode: payload.account ? 'ACCOUNT_MISMATCH' : 'ACCOUNT_UNKNOWN' };
+    if (action === 'apply-import') return { ok: true, data: { portfolioUrl: '/carteras/p-1' } };
+    return { ok: true, data: { applyReady: true, blockingCount: 0, sessionId: 's', receiptId: 'r', compilationHash: 'h', reviewUrl: '/carteras/importar?sesion=s' } };
+  };
+  return calls;
+}
+
+test('the popup gets the account mark, and only a well-formed one', async () => {
+  hub(MARK_A);
+  assert.equal((await send({ type: 'fh-status', broker: 'myinvestor' }, popup)).account, MARK_A);
+  for (const odd of ['user_123', `${MARK_A}0`, 42, null, undefined]) {
+    hub(odd);
+    assert.equal((await send({ type: 'fh-status', broker: 'myinvestor' }, popup)).account, null, String(odd));
+  }
+});
+
+test('upload and apply carry the mark the read was started with', async () => {
+  const calls = hub(MARK_A);
+  const run = await deliver('update', 'p-1', MARK_A);
+  assert.equal(calls.find((call) => call.action === 'upload-import').payload.account, MARK_A);
+  assert.equal((await send({ type: 'confirm-apply', broker: 'myinvestor', runId: run.id }, popup)).run.status, 'applied');
+  assert.equal(calls.find((call) => call.action === 'apply-import').payload.account, MARK_A);
+});
+
+test('a preview of one account is not applied by another', async () => {
+  hub(MARK_A);
+  const run = await deliver('update', 'p-1', MARK_A);
+  hub(MARK_B);
+  assert.deepEqual(await send({ type: 'confirm-apply', broker: 'myinvestor', runId: run.id }, popup), { ok: false, error: 'Otra cuenta.' });
+  assert.equal(env.local.data.has('lastTo:myinvestor'), false);
+});
+
+test('a bundle read for another account is dropped with the reason, never left pending', async () => {
+  hub(MARK_B);
+  await deliver('update', 'p-1', MARK_A);
+  assert.equal(env.session.data.has('pending'), false);
+  assert.deepEqual(env.created, []);
+  assert.deepEqual(env.updated, []);
+  const { run } = await send({ type: 'status', broker: 'myinvestor' }, popup);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error, 'Otra cuenta.');
+  assert.equal(JSON.stringify([...env.session.data]).includes('capturedAt'), false);
+});
+
+test('an unmarked bundle Financial Hub does not take waits for the person on the import page', async () => {
+  hub(MARK_B);
+  await deliver('update', 'p-1');
+  assert.equal(env.updated.at(-1).url, `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=actualizar`);
+  assert.deepEqual(await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage()), {
+    bundle: valid,
+    bundleMessage: 'financial-hub:myinvestor-api-bundle',
+  });
+});
+
+test('the pending bundle is handed over with its mark, and a download keeps none', async () => {
+  await deliver('new', null, MARK_A);
+  assert.equal((await send({ type: 'take-bundle', broker: 'myinvestor' }, importPage())).account, MARK_A);
+
+  const start = { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'download', mode: 'new', from: '2026-08-10', to: '2026-11-07' };
+  assert.equal((await send({ ...start, account: MARK_A }, popup)).run.account, null);
+});
+
+test('financial-hub.js posts the pending bundle with its account mark, and without one as before', async () => {
+  const vm = await import('node:vm');
+  const script = new vm.Script(readFileSync(new URL('../src/financial-hub.js', import.meta.url), 'utf8'));
+  for (const mark of [{ account: MARK_A }, {}]) {
+    const posted = [];
+    let onMessage = null;
+    const page = {
+      location: { origin: DEFAULT_ORIGIN },
+      addEventListener: (_type, fn) => (onMessage = fn),
+      postMessage: (data, targetOrigin) => posted.push({ data: { ...data }, targetOrigin }),
+    };
+    script.runInNewContext({
+      window: page,
+      chrome: { runtime: { onMessage: { addListener() {} }, sendMessage: async () => ({ bundle: valid, bundleMessage: 'x:bundle', ...mark }) } },
+    });
+    await onMessage({ source: page, origin: DEFAULT_ORIGIN, data: { type: 'financial-hub:import-ready', broker: 'myinvestor' } });
+    assert.deepEqual(posted, [{ data: { type: 'x:bundle', bundle: valid, ...mark }, targetOrigin: DEFAULT_ORIGIN }]);
+  }
 });

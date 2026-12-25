@@ -18,7 +18,7 @@ function exercisePopup(blocked) {
     runtime: {
       async sendMessage(message) {
         if (message.type === 'version-status') return { status: blocked ? 'unsupported' : 'current' };
-        if (message.type === 'fh-status') return { connected: true, signedIn: true, portfolios: [{ id: 'demo' }] };
+        if (message.type === 'fh-status') return { connected: true, signedIn: true, portfolios: [{ id: 'demo' }], account: 'fha_demo' };
         if (message.type === 'start') {
           starts.push(message);
           return new Promise((resolve) => { respond = resolve; });
@@ -38,7 +38,7 @@ function exercisePopup(blocked) {
       check(sync.disabled && download.disabled, 'actions still enabled while starting');
       download.click();
       const request = starts[0];
-      check(starts.length === 1 && request.purpose === 'sync' && request.portfolioId === 'demo'
+      check(starts.length === 1 && request.purpose === 'sync' && request.portfolioId === 'demo' && request.account === 'fha_demo'
         && request.mode === 'update' && request.tabId === 7 && request.broker === 'myinvestor', 'invalid update');
       respond({ ok: false, error: 'offline' });
       await scheduler.yield();

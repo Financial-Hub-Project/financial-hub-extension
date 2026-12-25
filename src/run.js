@@ -15,7 +15,7 @@ const MAX_LINES = 40;
 const MAX_TEXT = 300;
 
 /** Starts a read unless one is already running (the caller checks first that it is still alive). */
-export function begin(current, { id, broker, tabId, purpose, mode, range, portfolioId = null }, now) {
+export function begin(current, { id, broker, tabId, purpose, mode, range, portfolioId = null, account = null }, now) {
   if (current?.status === 'running') return { busy: true, run: current };
   return {
     run: {
@@ -26,6 +26,7 @@ export function begin(current, { id, broker, tabId, purpose, mode, range, portfo
       mode,
       range,
       portfolioId,
+      account,
       status: 'running',
       awaitingSignature: false,
       progress: null,
