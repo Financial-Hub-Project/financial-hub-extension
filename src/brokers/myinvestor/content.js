@@ -371,8 +371,9 @@ const ORDER_KINDS = {
   stocks: { name: 'acciones', read: stockOrdersOf, key: orderId },
 };
 
-/** The first kind of order in `history` with one completed between `history.from` and the day
- * before `from`, or null. Order lists need no signature, whatever their dates. */
+/** The first kind of order in `history` with any completed between `history.from` and the day
+ * before `from`, with the ones found in that account, or null. Order lists need no signature,
+ * whatever their dates. An order whose state is unknown stops the read. */
 async function olderOrders(securities, history, from, log, signal) {
   const until = day(new Date(Date.parse(`${from}T00:00:00Z`) - DAY_MS));
   for (const family of history.families) {
@@ -387,10 +388,21 @@ async function olderOrders(securities, history, from, log, signal) {
         signal,
         read: kind.read(account, signal),
       });
-      if (orders.some((order) => order.status === 'COMPLETE')) return kind;
+      if (orders.some((order) => typeof order.status !== 'string' || !order.status))
+        throw new Error('MyInvestor devolvió una orden sin estado: no se puede saber si falta en la cartera.');
+      const found = orders.filter((order) => order.status === 'COMPLETE').map((order) => String(kind.key(order)));
+      if (found.length) return { ...kind, family, accountId: account.accountId, found };
     }
   }
   return null;
+}
+
+/** Fails when the read of a kind of order lacks a completed one that was already seen. */
+function checkStillThere(older, family, account, orders) {
+  if (older?.family !== family || older.accountId !== account.accountId) return;
+  const completed = new Set(orders.filter((order) => order.status === 'COMPLETE').map((order) => String(older.key(order))));
+  if (!older.found.every((id) => completed.has(id)))
+    throw new Error('MyInvestor dejó de devolver una orden que acababa de mostrar. Vuelve a intentarlo.');
 }
 
 async function collect({ from: asked, to, history }, log, signal) {
@@ -441,6 +453,7 @@ async function collect({ from: asked, to, history }, log, signal) {
       signal,
       read: fundOrdersOf(account, signal),
     });
+    checkStillThere(older, 'funds', account, funds);
 
     for (let i = 0; i < funds.length; i += 1) {
       checkCancelled(signal);
@@ -474,6 +487,7 @@ async function collect({ from: asked, to, history }, log, signal) {
       signal,
       read: stockOrdersOf(account, signal),
     });
+    checkStillThere(older, 'stocks', account, stocks);
 
     for (let i = 0; i < stocks.length; i += 1) {
       checkCancelled(signal);

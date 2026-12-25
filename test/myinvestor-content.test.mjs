@@ -262,3 +262,42 @@ test('a kind of order never imported is looked for in its whole history before t
   assert.equal(blocked.ok, false);
   assert.match(blocked.error, /dispositivo/);
 });
+
+test('looking for older orders stops on an answer it cannot trust, never concluding there are none', async () => {
+  const history = { from: '2024-01-01', families: ['stocks'] };
+  const options = { from: '2026-09-01', to: '2026-09-30', history, dataset: { fhDevice: 'x' } };
+  const order = { id: 'ST-0', status: 'COMPLETE', operation: 'COMPRA RV CONTADO', marketId: 'NYS' };
+  const isOldStocks = (url) => url.includes('/stock-orders?') && new URL(url).searchParams.get('dateFrom') === history.from;
+  const json = (body) => ({ status: 200, json: async () => body });
+
+  for (const status of [undefined, null, '', 7]) {
+    const result = await collect({}, { ...options, respond: (url) => (isOldStocks(url) ? json({ payload: { data: [{ ...order, status }] } }) : undefined) });
+    assert.equal(result.ok, false, String(status));
+    assert.match(result.error, /orden sin estado/);
+  }
+
+  for (const failure of [{ success: false }, { ok: false }, { error: 'x-1' }, { error: { code: 1 } }, { errors: ['x-1'] }, { status: 'ERROR' }, { result: 'KO' }]) {
+    for (const body of [{ ...failure, payload: { data: [] } }, { payload: { ...failure, data: [] } }]) {
+      const result = await collect({}, { ...options, respond: (url) => (isOldStocks(url) ? json(body) : undefined) });
+      assert.equal(result.ok, false, JSON.stringify(body));
+      assert.match(result.error, /indicó un fallo/);
+      assert.doesNotMatch(result.error, /x-1/); // names only: the message reaches public reports
+    }
+  }
+  // Fields that say nothing went wrong are not a failure.
+  const fine = { success: true, error: null, errors: [], status: 'OK', payload: { data: [] } };
+  const quiet = await collect({}, { ...options, respond: (url) => (isOldStocks(url) ? json(fine) : undefined) });
+  assert.equal(quiet.ok, true, quiet.error);
+
+  // Seen while looking, gone (or no longer completed) in the read itself.
+  for (const later of [[], [{ ...order, status: 'PENDING' }]]) {
+    let asked = 0;
+    const result = await collect({}, {
+      ...options,
+      respond: (url) => (isOldStocks(url) ? json({ payload: { data: (asked += 1) === 1 ? [order] : later } }) : undefined),
+    });
+    assert.equal(asked, 2);
+    assert.equal(result.ok, false, JSON.stringify(later));
+    assert.match(result.error, /dejó de devolver una orden/);
+  }
+});

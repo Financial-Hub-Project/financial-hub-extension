@@ -96,9 +96,25 @@ globalThis.fhLists = (() => {
   const contradiction = (signals) =>
     new Error(`MyInvestor devolvió una lista cuya paginación se contradice (${signals.join(', ')}).`);
 
+  const FAILED = /^(error|fail(ed|ure)?|ko)$/i;
+
+  /** Fails when a response says itself that it went wrong: its list, even an empty one, proves
+   * nothing. Only field names reach the error. */
+  function refuseFailure(body) {
+    for (const level of [body, body?.payload].filter(isObject)) {
+      const names = [
+        ...['success', 'ok'].filter((key) => level[key] === false),
+        ...['error', 'errors'].filter((key) => (Array.isArray(level[key]) ? level[key].length : level[key])),
+        ...['status', 'result'].filter((key) => typeof level[key] === 'string' && FAILED.test(level[key])),
+      ];
+      if (names.length) throw new Error(`MyInvestor indicó un fallo al devolver una lista (${names.join(', ')}). Vuelve a intentarlo.`);
+    }
+  }
+
   /** The paging fields of a response (the body, its payload and its data, and their paging
    * objects), with the names of the ones found: only names ever reach an error or a report. */
   function paging(body) {
+    refuseFailure(body);
     const places = [];
     for (const level of [body, body?.payload, body?.payload?.data])
       if (isObject(level)) {
