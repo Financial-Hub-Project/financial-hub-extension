@@ -2,21 +2,25 @@
 // popup can close and reopen at any moment. Pure transitions; background.js stores them.
 //
 //   running ──▶ preview ──▶ applied       (sync via FH bridge: inline confirm & apply)
-//      │   ├──▶ delivered                 (sync via FH review page or fallback import page)
+//      │   ├──▶ delivered                 (sync via FH review page)
+//      │   ├──▶ waiting ──▶ delivered     (sync via the import page, once it collects the bundle)
 //      │   ├──▶ ready ──▶ saved           (download: the popup saved the bundle)
 //      │   ├──▶ cancelled                 (user cancelled the read)
 //      └──────▶ failed                    (with a failure report without values)
 //
-// Only a bundle that passed `validateBundle` is ever kept (in `ready`, until the popup saves it).
+// Only a bundle that passed `validateBundle` is ever kept: in `ready` until the popup saves it, and
+// in `waiting` until the import page collects it or the user discards it.
 
 import { validateBundle } from './validate.js';
 
 const MAX_LINES = 40;
 const MAX_TEXT = 300;
 
-/** Starts a read unless one is already running (the caller checks first that it is still alive). */
+/** Starts a read unless one is already running (the caller checks first that it is still alive) or
+ * Financial Hub has not collected the last one, which a new read would replace. */
 export function begin(current, { id, broker, tabId, purpose, mode, range, portfolioId = null }, now) {
   if (current?.status === 'running') return { busy: true, run: current };
+  if (current?.status === 'waiting') return { waiting: true, run: current };
   return {
     run: {
       id,
@@ -167,15 +171,22 @@ export function settle(current, message, tabId, now) {
     const line = 'Paquete listo para guardar en este ordenador.';
     return { run: { ...run, status: 'ready', bundle: message.bundle, lines: withLine(run, line), updatedAt: now } };
   }
+  return { run, deliver: message.bundle };
+}
+
+/** A synced read that Financial Hub's import page still has to collect: it keeps its bundle. */
+export function waiting(run, bundle, now) {
+  const line = 'Lectura terminada, pendiente de que Financial Hub la recoja: inicia sesión allí si te lo pide.';
+  return { ...run, status: 'waiting', bundle, lines: withLine(run, line), updatedAt: now };
+}
+
+/** The import page collected the bundle of a waiting read. */
+export function collected(run, now) {
   const line =
     run.mode === 'new'
-      ? 'Abierto Financial Hub: crea la cartera nueva y revisa la vista previa.'
-      : 'Abierto Financial Hub: elige la cartera que actualizas y revisa la vista previa.';
-  return {
-    base: run,
-    run: { ...run, status: 'delivered', lines: withLine(run, line), updatedAt: now },
-    deliver: message.bundle,
-  };
+      ? 'Financial Hub ha recogido la lectura: crea la cartera nueva y revisa la vista previa.'
+      : 'Financial Hub ha recogido la lectura: comprueba la cartera que actualizas y revisa la vista previa.';
+  return delivered(run, { line }, now);
 }
 
 /** The popup saved the bundle of a finished download: it is no longer kept. */

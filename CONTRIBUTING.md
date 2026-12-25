@@ -83,7 +83,7 @@ Financial Hub.
   fallo), ambas sin valores del usuario.
 - `docs/brokers/<id>.md`: la guía de cada bróker (uso, qué lee, pendientes, limitaciones).
 - `src/popup.js`, `src/background.js`, `src/run.js` (estados de una lectura), `src/modes.js`
-  (modos *Actualizar una cartera* e *Importar desde cero*, sus fechas y el aviso de hueco) y
+  (modos *Actualizar una cartera* e *Importar desde cero*, y desde qué día lee cada uno) y
   `src/financial-hub.js`: el núcleo común; no deberías necesitar tocarlos para un bróker nuevo.
 - `docs/formato-del-paquete.md`: los formatos de paquete.
 

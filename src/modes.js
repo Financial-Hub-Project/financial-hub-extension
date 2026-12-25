@@ -31,9 +31,8 @@ export const daysBetween = (from, to) =>
   Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
 
 /**
- * Days an update reads before `lastTo` (or a manually picked edge) when Financial Hub's own
- * coverage date is unavailable. 14 days covers external fund transfers and cash accounts without
- * running balance.
+ * Days an update reads before a manually picked day: they cover external fund transfers and cash
+ * accounts without running balance. Financial Hub's own coverage date already has its margin.
  */
 export const OVERLAP_DAYS = 14;
 
@@ -54,9 +53,11 @@ const validDayUpTo = (value, today) => (isDay(value) && value <= today ? value :
  * - "new": reads automatically from `defaultNewFrom` (2018-01-01) unless a manual `from` is given.
  * - "update":
  *   1. If `since` is true, starts `OVERLAP_DAYS` before the manually picked `from`.
- *   2. Else if `coverageFrom` (from Financial Hub import-coverage) is valid, starts at `coverageFrom`.
- *   3. Else if `lastTo` (last applied sync in this browser) is valid, starts `OVERLAP_DAYS` before `lastTo`.
- *   4. Else reads the last `recentDays` (90 days).
+ *   2. Else starts at the target portfolio's `coverage.recommendedFrom`: Financial Hub derives it
+ *      from the movements that portfolio already has, so a read that was never applied does not
+ *      move it. A portfolio with nothing imported needs the whole history.
+ *   3. Else the start is `unknown`: an update must not guess it, and only a test download uses the
+ *      last `recentDays` returned.
  */
 export function rangeFor({
   mode,
@@ -64,87 +65,41 @@ export function rangeFor({
   since = mode === 'update' && Boolean(from),
   today,
   recentDays = 90,
-  lastTo,
-  coverageFrom,
+  coverage,
   defaultNewFrom = DEFAULT_NEW_FROM,
 }) {
+  const range = (start, overlap = null, unknown = false) => {
+    const needsSignature = daysBetween(start, today) > recentDays - 1;
+    return { from: start, to: today, signature: needsSignature, needsSignature, overlap, unknown };
+  };
+
   if (mode === 'new') {
     const start = from || defaultNewFrom;
     if (!isDay(start)) return { error: 'La fecha de inicio no es válida.' };
     if (start > today) return { error: 'La fecha de inicio no puede ser posterior a hoy.' };
-    const needsSignature = daysBetween(start, today) > recentDays - 1;
-    return {
-      from: start,
-      to: today,
-      signature: needsSignature,
-      needsSignature,
-      overlap: null,
-    };
+    return range(start);
   }
 
   if (since) {
     if (!from) return { error: `Elige el día «Desde» el que leer, o usa el rango automático.` };
     if (!isDay(from)) return { error: 'La fecha de inicio no es válida.' };
     if (from > today) return { error: 'La fecha de inicio no puede ser posterior a hoy.' };
-    const start = shiftDay(from, -OVERLAP_DAYS);
-    const needsSignature = daysBetween(start, today) > recentDays - 1;
-    return {
-      from: start,
-      to: today,
-      signature: needsSignature,
-      needsSignature,
-      overlap: { edge: from, source: 'picked', moved: true },
-    };
+    return range(shiftDay(from, -OVERLAP_DAYS), { edge: from, source: 'picked' });
   }
 
-  const coverage = validDayUpTo(coverageFrom, today);
-  if (coverage) {
-    const needsSignature = daysBetween(coverage, today) > recentDays - 1;
-    return {
-      from: coverage,
-      to: today,
-      signature: needsSignature,
-      needsSignature,
-      overlap: { edge: coverage, source: 'coverage', moved: false },
-    };
-  }
-
-  const delivered = validDayUpTo(lastTo, today);
-  if (delivered) {
-    const start = shiftDay(delivered, -OVERLAP_DAYS);
-    const needsSignature = daysBetween(start, today) > recentDays - 1;
-    return {
-      from: start,
-      to: today,
-      signature: needsSignature,
-      needsSignature,
-      overlap: { edge: delivered, source: 'delivery', moved: true },
-    };
-  }
-
-  const start = shiftDay(today, -(recentDays - 1));
-  return {
-    from: start,
-    to: today,
-    signature: false,
-    needsSignature: false,
-    overlap: null,
-  };
+  const covered = validDayUpTo(coverage?.recommendedFrom, today);
+  if (covered) return range(covered, { edge: covered, source: 'coverage' });
+  if (coverage?.families?.length === 0) return range(defaultNewFrom, { edge: null, source: 'empty' });
+  return range(shiftDay(today, -(recentDays - 1)), null, true);
 }
 
-/**
- * Whether an update can tell where the portfolio ends: `{ unknown: true }` when neither Financial
- * Hub's coverage nor this browser's last applied sync is known, or null otherwise.
- */
-export function gapAfter({ lastTo, coverageFrom, today }) {
-  return validDayUpTo(coverageFrom, today) || validDayUpTo(lastTo, today) ? null : { unknown: true };
-}
-
-/** Financial Hub's import page for a fallback delivered bundle. */
-export function importUrl(origin, importBroker, mode) {
+/** Financial Hub's import page for a read it has to collect. An update names its portfolio: the
+ * dates read are that portfolio's, and another one could be missing earlier movements. */
+export function importUrl(origin, importBroker, mode, portfolioId = null) {
   const url = new URL('/carteras/importar', origin);
   url.searchParams.set('broker', importBroker);
   url.searchParams.set('modo', mode === 'new' ? 'nueva' : 'actualizar');
+  if (mode !== 'new' && portfolioId) url.searchParams.set('cartera', portfolioId);
   return url.href;
 }
 

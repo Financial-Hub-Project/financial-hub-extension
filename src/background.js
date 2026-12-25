@@ -6,19 +6,20 @@
 // and a new message wakes the worker up even if Chrome had stopped it.
 //
 // Session storage (cleared when the browser closes) holds only each broker's read state with its
-// messages and a validated bundle until Financial Hub or the popup takes it. Local storage holds
-// only the `to` day of each broker's last applied import, never account data.
+// messages and a validated bundle until Financial Hub or the popup takes it. Nothing about a read
+// outlives the session: Financial Hub knows up to which day each portfolio was imported.
 
-import { brokerById, brokerForUrl } from './brokers.js';
+import { BROKERS, brokerById, brokerForUrl } from './brokers.js';
 import { importUrl } from './modes.js';
 import { failureReport } from './report.js';
 import { DEFAULT_ORIGIN, fromImportPage, importOrigin, originMatchPattern, originUrl, sameOrigin } from './origins.js';
-import { applied, begin, cancelled, delivered, failed, previewed, progressed, saved, settle, signaturePrompt } from './run.js';
+import {
+  applied, begin, cancelled, collected, delivered, failed, previewed, progressed, saved, settle, signaturePrompt, waiting,
+} from './run.js';
 import { fetchVersionStatus, safeDownloadUrl, VERSION_CACHE_MS } from './version.js';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const runKey = (broker) => `run:${broker}`;
-const lastToKey = (broker) => `lastTo:${broker}`;
 const VERSION_CACHE_KEY = 'versionCheck';
 
 /** Financial Hub's origin, or the developer's local one when set and allowed (origins.js). */
@@ -78,32 +79,51 @@ async function current(broker) {
   return ended;
 }
 
-/** Finds an open tab for the configured Financial Hub origin so we reuse it instead of opening duplicates. */
-async function findFhTab(origin) {
-  if (!chrome.tabs.query) return null;
+/** The open tabs of the configured Financial Hub origin. */
+async function fhTabs(origin) {
+  if (!chrome.tabs.query) return [];
   const tabs = await chrome.tabs.query({ url: originMatchPattern(origin) });
-  const matching = (tabs ?? []).filter((tab) => Number.isInteger(tab?.id) && sameOrigin(tab.url, origin));
-  if (!matching.length) return null;
-  return (
-    matching.find((tab) => tab.active) ??
-    matching.find((tab) => typeof tab.url === 'string' && tab.url.includes('/carteras')) ??
-    matching[0]
-  );
+  return (tabs ?? []).filter((tab) => Number.isInteger(tab?.id) && sameOrigin(tab.url, origin));
+}
+
+const preferredTab = (tabs) =>
+  tabs.find((tab) => tab.active) ??
+  tabs.find((tab) => typeof tab.url === 'string' && tab.url.includes('/carteras')) ??
+  tabs[0] ??
+  null;
+
+/** Finds an open tab for the configured Financial Hub origin so we reuse it instead of opening duplicates. */
+const findFhTab = async (origin) => preferredTab(await fhTabs(origin));
+
+/** Brings a tab to the front, loading `url` in it when given (the same URL reloads it). */
+async function focusTab(tab, url) {
+  await chrome.tabs.update(tab.id, url ? { active: true, url } : { active: true });
+  if (tab.windowId != null && chrome.windows?.update) {
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  }
+  return tab;
 }
 
 /** Focuses an existing Financial Hub tab (navigating if requested) or opens one if none exists. */
 async function focusOrOpenFhTab(origin, targetUrl, { navigate = true } = {}) {
   const existing = await findFhTab(origin);
-  if (existing && chrome.tabs.update) {
-    const update = { active: true };
-    if (navigate && targetUrl && existing.url !== targetUrl) update.url = targetUrl;
-    await chrome.tabs.update(existing.id, update);
-    if (existing.windowId != null && chrome.windows?.update) {
-      await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
-    }
-    return existing;
-  }
-  return chrome.tabs.create({ url: targetUrl });
+  if (!existing) return chrome.tabs.create({ url: targetUrl });
+  return focusTab(existing, navigate && targetUrl && existing.url !== targetUrl ? targetUrl : null);
+}
+
+/**
+ * Loads the import page for a waiting read and remembers its tab. The page asks for the bundle
+ * only when it loads, so a tab already on it would never collect this one, and reloading it would
+ * drop the import the user has there: those tabs are left alone, except the read's own.
+ */
+async function openImportPage(origin, run) {
+  const url = importUrl(origin, brokerById(run.broker).importBroker, run.mode, run.portfolioId);
+  const tabs = await fhTabs(origin);
+  const target =
+    tabs.find((tab) => tab.id === run.deliveryTabId) ??
+    preferredTab(tabs.filter((tab) => !new URL(tab.url).pathname.startsWith('/carteras/importar')));
+  const tab = target ? await focusTab(target, url) : await chrome.tabs.create({ url });
+  await writeRun({ ...run, deliveryTabId: tab.id });
 }
 
 /** Sends a bridge request to an open Financial Hub tab and normalizes its response. */
@@ -118,11 +138,6 @@ async function bridgeCall(tabId, action, payload = {}) {
   } catch (error) {
     return { ok: false, error: String(error?.message ?? error) };
   }
-}
-
-/** Records the last applied sync day for a broker (used only when no FH bridge coverage is available). */
-async function recordLastTo(brokerId, day) {
-  if (DAY.test(day ?? '')) await chrome.storage.local.set({ [lastToKey(brokerId)]: day });
 }
 
 /** The broker whose adapter sent a message from a tab. */
@@ -194,6 +209,23 @@ const handlers = {
     return { ok: true, url };
   },
 
+  /** From the popup: goes to the import page of a read handed to it. A waiting read loads it again
+   * so it is collected; a collected one is only focused, because reloading would drop it. */
+  async 'open-delivery'(message, sender) {
+    const broker = brokerById(message.broker);
+    const run = !sender.tab && broker ? await readRun(broker.id) : null;
+    if (run?.status !== 'waiting' && run?.status !== 'delivered') return { ok: false };
+    const origin = await configuredOrigin();
+    if (run.status === 'waiting') {
+      await openImportPage(origin, run);
+      return { ok: true };
+    }
+    const own = (await fhTabs(origin)).find((tab) => tab.id === run.deliveryTabId);
+    if (own) await focusTab(own);
+    else await focusOrOpenFhTab(origin, originUrl(origin, '/carteras'), { navigate: false });
+    return { ok: true };
+  },
+
   /** From the popup: starts a read in the broker's tab, unless one is already going on. */
   async start(message, sender) {
     const broker = brokerById(message.broker);
@@ -217,6 +249,13 @@ const handlers = {
     const request = { id: crypto.randomUUID(), broker: broker.id, tabId: message.tabId, purpose, mode, portfolioId };
     const started = begin(await current(broker.id), { ...request, range: { from: message.from, to: message.to } }, Date.now());
     if (started.busy) return { ok: false, busy: true, run: started.run };
+    if (started.waiting) {
+      return {
+        ok: false,
+        run: started.run,
+        error: 'Financial Hub aún no ha recogido la lectura anterior. Ábrelo para que la recoja, o descártala, antes de leer otra vez.',
+      };
+    }
     let run = started.run;
     await writeRun(run);
     let answer = null;
@@ -237,12 +276,15 @@ const handlers = {
     return { ok: true, run };
   },
 
-  /** From the popup: cancels the read in progress in the broker's tab and clears FIRMA badge. */
+  /** From the popup: cancels the read in progress in the broker's tab and clears FIRMA badge, or
+   * discards one Financial Hub has not collected. Any other read, or one that moved on since the
+   * popup showed it, stays as it is. */
   async cancel(message, sender) {
     const broker = brokerById(message.broker);
     if (sender.tab || !broker) return { ok: false };
     const run = await readRun(broker.id);
     if (!run) return { ok: true, run: null };
+    if (run.id !== message.runId || !['running', 'waiting'].includes(run.status)) return { ok: true, run };
     if (run.status === 'running') {
       await chrome.tabs.sendMessage(run.tabId, { type: 'collect-cancel', runId: run.id }).catch(() => {});
     }
@@ -272,7 +314,6 @@ const handlers = {
     const portfolioUrl = res.data?.portfolioUrl ?? (portfolioId ? `/carteras/${portfolioId}` : '/carteras');
     const next = applied(run, { portfolioUrl }, Date.now());
     await writeRun(next);
-    await recordLastTo(broker.id, run.range?.to);
     return { ok: true, run: next };
   },
 
@@ -356,7 +397,7 @@ const handlers = {
               reviewUrl,
               portfolioId: data.portfolioId ?? run.portfolioId ?? null,
             };
-            await writeRun(previewed(result.base ?? result.run, preview, Date.now()));
+            await writeRun(previewed(result.run, preview, Date.now()));
             return { ok: true };
           }
 
@@ -368,7 +409,7 @@ const handlers = {
                 : run.mode === 'new'
                   ? 'Abierto Financial Hub: crea la cartera nueva y revisa la vista previa.'
                   : 'Abierto Financial Hub para revisar la vista previa.';
-            await writeRun(delivered(result.base ?? result.run, { reviewUrl, line }, Date.now()));
+            await writeRun(delivered(result.run, { reviewUrl, line }, Date.now()));
           } catch (error) {
             await writeRun(fail(run, `No se pudo abrir Financial Hub: ${error?.message ?? error}`));
           }
@@ -377,33 +418,32 @@ const handlers = {
       }
     }
 
-    // Fallback when no signed-in Financial Hub tab is available (or bridge upload failed):
-    // keep pending bundle in session storage and reuse/open `/carteras/importar`.
-    // `lastTo` is NOT updated here — only when `take-bundle` delivers it.
+    // Without a signed-in Financial Hub tab (or when its upload failed) the import page collects
+    // the bundle, and only then is the read delivered.
     try {
-      await chrome.storage.session.set({ pending: { broker: broker.id, bundle: result.deliver, to: run.range.to } });
-      await focusOrOpenFhTab(origin, importUrl(origin, broker.importBroker, run.mode), { navigate: true });
-      await writeRun(result.run);
+      const run = waiting(result.run, result.deliver, Date.now());
+      await writeRun(run);
+      await openImportPage(origin, run);
     } catch (error) {
-      await chrome.storage.session.remove('pending');
       await writeRun(fail(run, `No se pudo abrir Financial Hub: ${error?.message ?? error}`));
     }
     return { ok: true };
   },
 
-  /** From Financial Hub's import page (top frame, configured origin): the pending bundle of the
-   * broker it asks for, once. */
+  /** From Financial Hub's import page (top frame, configured origin): the bundle of the waiting
+   * read of the broker it asks for, once. */
   async 'take-bundle'(message, sender) {
     if (!fromImportPage(sender, await configuredOrigin())) return {};
-    const { pending } = await chrome.storage.session.get('pending');
-    const broker = brokerById(pending?.broker);
-    if (!broker || broker.importBroker !== message.broker) return {};
-    await chrome.storage.session.remove('pending');
-    // The import page has the bundle: the next update can tell whether it leaves a gap after it.
-    await recordLastTo(broker.id, pending.to);
-    return { bundle: pending.bundle, bundleMessage: broker.bundleMessage };
+    const broker = BROKERS.find((item) => item.importBroker && item.importBroker === message.broker);
+    const run = broker && (await readRun(broker.id));
+    if (run?.status !== 'waiting') return {};
+    await writeRun(collected(run, Date.now()));
+    return { bundle: run.bundle, bundleMessage: broker.bundleMessage };
   },
 };
+
+// Versions up to 0.2.1 kept the day of each broker's last read; nothing uses it any more.
+chrome.runtime.onInstalled.addListener(() => chrome.storage.local.remove(BROKERS.map(({ id }) => `lastTo:${id}`)));
 
 // Exploring a broker's web records in the page until it reloads: the tab's REC badge goes with it.
 chrome.tabs.onUpdated.addListener((tabId, change) => {

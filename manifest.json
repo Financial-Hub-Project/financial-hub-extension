@@ -56,7 +56,7 @@
       "js": [
         "src/financial-hub.js"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_start"
     }
   ]
 }

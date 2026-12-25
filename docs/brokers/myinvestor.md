@@ -19,9 +19,11 @@
      - Si Financial Hub está conectado, elige tu cartera (se preselecciona automáticamente si solo
        tienes una) y usa el rango recomendado (`recommendedFrom`) calculado por Financial Hub. Si
        entra en los últimos 90 días, verás el aviso verde **Sin firma en el móvil**.
-     - Sin conexión directa a Financial Hub, lee automáticamente desde **14 días antes** de tu
-       última actualización aplicada en este navegador (para cubrir traspasos externos) o los
-       últimos 90 días. Si necesitas otra fecha, la tienes en **Opciones avanzadas**.
+     - Ese rango sale de lo ya importado en **esa cartera**: una lectura que no llegaste a aplicar
+       no lo mueve. Si la cartera aún no tiene nada importado, se lee todo el historial.
+     - Sin conexión con Financial Hub la extensión no sabe desde qué día leer y no lo supone: te
+       pide abrir Financial Hub o elegir una fecha en **Opciones avanzadas** (lee además los
+       **14 días anteriores**, para cubrir traspasos externos). Lo repetido no se duplica.
    - **Importar desde cero**: para una cartera nueva. No pide fecha manual: lee automáticamente
      desde el **01/01/2018** (lanzamiento de MyInvestor) hasta hoy en zona horaria `Europe/Madrid`
      y avisa de que pedirá firma en la app de MyInvestor (norma europea PSD2).
@@ -37,6 +39,9 @@
      Hub*).
    - En **carteras nuevas** o cuando haya incidencias o enmiendas que revisar, reutiliza y enfoca
      tu pestaña existente de Financial Hub en la vista de revisión sin duplicar pestañas.
+   - Si Financial Hub **no está abierto o no tiene la sesión iniciada**, se abre su página de
+     importación y la lectura queda **a la espera** hasta que esa página la recoge. Mientras tanto no
+     se puede empezar otra, para no perderla: ve a Financial Hub o pulsa **Descartar esta lectura**.
 
 ## Qué lee
 
