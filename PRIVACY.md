@@ -29,6 +29,10 @@ que estás y solo con la sesión que esa página ya tiene:
   el paquete ya validado, hasta que Financial Hub lo recoge o, si lo descargas, hasta que el popup
   lo guarda en tu ordenador; y, si algo falla, el informe sin valores de abajo. Un paquete que no
   pasa la validación no se guarda.
+- **Con la lectura** (almacenamiento de sesión): una marca opaca de la cuenta de Financial Hub que
+  tenías abierta al empezar. La genera Financial Hub en tu navegador, no contiene tu identificador,
+  tu nombre ni tu correo, y solo sirve para que Financial Hub no cargue tus datos en otra cuenta si
+  cambias de sesión antes de la entrega.
 - **Entre usos** (almacenamiento local): solo la fecha hasta la que llegó la última entrega a
   Financial Hub de cada bróker, para avisarte si una actualización dejaría un hueco. Ningún dato
   de tu cuenta.

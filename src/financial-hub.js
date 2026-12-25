@@ -15,7 +15,10 @@ window.addEventListener('message', async (event) => {
   if (event.data?.type !== READY || typeof event.data.broker !== 'string') return;
   const pending = await chrome.runtime.sendMessage({ type: 'take-bundle', broker: event.data.broker });
   if (!pending?.bundle) return;
-  window.postMessage({ type: pending.bundleMessage, bundle: pending.bundle }, window.location.origin);
+  // With the mark of the account it was read for, when there is one: the page refuses another's and
+  // asks the person about a bundle without it.
+  const account = pending.account ? { account: pending.account } : {};
+  window.postMessage({ type: pending.bundleMessage, bundle: pending.bundle, ...account }, window.location.origin);
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {

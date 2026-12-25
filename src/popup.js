@@ -315,6 +315,7 @@ async function start(purpose) {
       from: range.from,
       to: range.to,
       portfolioId: range.portfolioId,
+      account: fhState.account ?? null,
     })
     .catch((error) => ({ ok: false, error: String(error.message ?? error) }));
   if (answer?.busy) notice('Ya hay una lectura en curso: espera a que termine o cancélala.', 'warn');

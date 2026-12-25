@@ -6,7 +6,8 @@
 // and a new message wakes the worker up even if Chrome had stopped it.
 //
 // Session storage (cleared when the browser closes) holds only each broker's read state with its
-// messages and a validated bundle until Financial Hub or the popup takes it. Local storage holds
+// messages, the opaque mark of the Financial Hub account it was started with, and a validated
+// bundle until Financial Hub or the popup takes it. Local storage holds
 // only the `to` day of each broker's last applied import, never account data.
 
 import { brokerById, brokerForUrl } from './brokers.js';
@@ -17,6 +18,12 @@ import { applied, begin, cancelled, delivered, failed, previewed, progressed, sa
 import { fetchVersionStatus, safeDownloadUrl, VERSION_CACHE_MS } from './version.js';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Financial Hub's opaque mark of an account: it tells two accounts apart and nothing else. Only
+ * the page that made it can check it; this extension stores it and hands it back. */
+const ACCOUNT_MARK = /^fha_[0-9a-f]{40}$/;
+const accountMark = (value) => (typeof value === 'string' && ACCOUNT_MARK.test(value) ? value : null);
+/** The mark as a message field, left out when there is none (a Financial Hub that gives none). */
+const withAccount = (account) => (account ? { account } : {});
 const runKey = (broker) => `run:${broker}`;
 const lastToKey = (broker) => `lastTo:${broker}`;
 const VERSION_CACHE_KEY = 'versionCheck';
@@ -111,7 +118,11 @@ async function bridgeCall(tabId, action, payload = {}) {
   try {
     const answer = await chrome.tabs.sendMessage(tabId, { type: 'fh-bridge', action, payload });
     if (!answer || answer.ok === false || (answer.ok === undefined && answer.error)) {
-      return { ok: false, error: answer?.error ?? 'No se pudo conectar con Financial Hub.' };
+      return {
+        ok: false,
+        error: answer?.error ?? 'No se pudo conectar con Financial Hub.',
+        ...(typeof answer?.errorCode === 'string' ? { errorCode: answer.errorCode } : {}),
+      };
     }
     const data = answer.data && typeof answer.data === 'object' ? answer.data : answer;
     return { ok: true, data };
@@ -181,6 +192,7 @@ const handlers = {
       origin,
       signedIn: Boolean(res.data.signedIn),
       portfolios: Array.isArray(res.data.portfolios) ? res.data.portfolios : [],
+      account: accountMark(res.data.account),
     };
   },
 
@@ -214,7 +226,9 @@ const handlers = {
     }
     const mode = message.mode === 'new' ? 'new' : 'update';
     const portfolioId = typeof message.portfolioId === 'string' && message.portfolioId ? message.portfolioId : null;
-    const request = { id: crypto.randomUUID(), broker: broker.id, tabId: message.tabId, purpose, mode, portfolioId };
+    // The account the popup showed the portfolios of. A download goes to nobody's account.
+    const account = purpose === 'sync' ? accountMark(message.account) : null;
+    const request = { id: crypto.randomUUID(), broker: broker.id, tabId: message.tabId, purpose, mode, portfolioId, account };
     const started = begin(await current(broker.id), { ...request, range: { from: message.from, to: message.to } }, Date.now());
     if (started.busy) return { ok: false, busy: true, run: started.run };
     let run = started.run;
@@ -265,7 +279,12 @@ const handlers = {
       return { ok: false, error: 'Abre Financial Hub para confirmar y aplicar la actualización.' };
     }
     const { sessionId, receiptId, compilationHash, portfolioId } = run.preview;
-    const res = await bridgeCall(fhTab.id, 'apply-import', { sessionId, receiptId, compilationHash });
+    const res = await bridgeCall(fhTab.id, 'apply-import', {
+      sessionId,
+      receiptId,
+      compilationHash,
+      ...withAccount(run.account),
+    });
     if (!res.ok) {
       return { ok: false, error: res.error || 'No se pudo aplicar la importación en Financial Hub.' };
     }
@@ -332,8 +351,14 @@ const handlers = {
           broker: broker.importBroker,
           bundle: result.deliver,
           ...(run.portfolioId ? { portfolioId: run.portfolioId } : {}),
+          ...withAccount(run.account),
         };
         const upload = await bridgeCall(fhTab.id, 'upload-import', payload);
+        // Another account is signed in now: the bundle is not its, so it is dropped, not left pending.
+        if (upload.errorCode === 'ACCOUNT_MISMATCH') {
+          await writeRun(fail(run, upload.error));
+          return { ok: true };
+        }
         if (upload.ok && upload.data) {
           const data = upload.data;
           const blockingCount = Number(data.blockingCount ?? 0);
@@ -381,7 +406,9 @@ const handlers = {
     // keep pending bundle in session storage and reuse/open `/carteras/importar`.
     // `lastTo` is NOT updated here — only when `take-bundle` delivers it.
     try {
-      await chrome.storage.session.set({ pending: { broker: broker.id, bundle: result.deliver, to: run.range.to } });
+      await chrome.storage.session.set({
+        pending: { broker: broker.id, bundle: result.deliver, to: run.range.to, ...withAccount(run.account) },
+      });
       await focusOrOpenFhTab(origin, importUrl(origin, broker.importBroker, run.mode), { navigate: true });
       await writeRun(result.run);
     } catch (error) {
@@ -401,7 +428,7 @@ const handlers = {
     await chrome.storage.session.remove('pending');
     // The import page has the bundle: the next update can tell whether it leaves a gap after it.
     await recordLastTo(broker.id, pending.to);
-    return { bundle: pending.bundle, bundleMessage: broker.bundleMessage };
+    return { bundle: pending.bundle, bundleMessage: broker.bundleMessage, ...withAccount(pending.account) };
   },
 };
 
