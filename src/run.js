@@ -176,7 +176,7 @@ export function settle(current, message, tabId, now) {
 
 /** A synced read that Financial Hub's import page still has to collect: it keeps its bundle. */
 export function waiting(run, bundle, now) {
-  const line = 'Lectura terminada, pendiente de que Financial Hub la recoja: inicia sesión allí si te lo pide.';
+  const line = 'Lectura terminada. Falta confirmar que ha llegado a Financial Hub: inicia sesión allí si te lo pide.';
   return { ...run, status: 'waiting', bundle, lines: withLine(run, line), updatedAt: now };
 }
 

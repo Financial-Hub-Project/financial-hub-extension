@@ -65,6 +65,7 @@ function exercisePopup(scenario) {
     if (blocked) sync.click();
     else {
       check(button('range-note').textContent.includes('acciones'), 'a kind never imported is not mentioned');
+      check(/no se comprueba/i.test(button('range-note').textContent), 'what is not looked for is not told');
       check(!button('range-badge').textContent.includes('Sin firma'), 'promises no signature before looking');
       sync.click();
       check(sync.disabled && download.disabled, 'actions still enabled while starting');

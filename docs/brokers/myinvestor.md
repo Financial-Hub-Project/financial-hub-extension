@@ -24,7 +24,9 @@
      - Si a la cartera le falta un tipo de dato por importar, el popup lo dice. Sin **efectivo** se
        lee todo el historial. Sin **fondos** o sin **acciones y ETF**, primero se busca en las
        órdenes antiguas (no pide firma): si no hay ninguna ejecutada antes del rango, se sigue con
-       él; si la hay, se lee todo el historial, con firma.
+       él; si la hay, se lee todo el historial, con firma. Esa búsqueda no ve lo que solo consta en
+       los movimientos de efectivo (ventas de derechos, traspasos de valores sin orden, dividendos):
+       si lo tuviste antes del rango, elige una fecha anterior en **Opciones avanzadas**.
      - Sin conexión con Financial Hub la extensión no sabe desde qué día leer y no lo supone: te
        pide abrir Financial Hub o elegir una fecha en **Opciones avanzadas** (lee además los
        **14 días anteriores**, para cubrir traspasos externos). Lo repetido no se duplica. Si no

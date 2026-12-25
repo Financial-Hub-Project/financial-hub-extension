@@ -289,7 +289,7 @@ const handlers = {
       return {
         ok: false,
         run: started.run,
-        error: 'Financial Hub aún no ha recogido la lectura anterior. Ábrelo para que la recoja, o descártala, antes de leer otra vez.',
+        error: 'Financial Hub aún no ha confirmado que tiene la lectura anterior. Ábrelo para que la reciba, o descártala, antes de leer otra vez.',
       };
     }
     let run = started.run;

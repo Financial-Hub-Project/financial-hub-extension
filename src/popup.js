@@ -134,6 +134,8 @@ function unknownStart() {
   return `Financial Hub no ha podido decir hasta qué día llega esta cartera: vuelve a abrir esta ventana, ${pick}.`;
 }
 
+/** What only the cash movements show, so looking at the order lists cannot find it. */
+const ONLY_IN_CASH = 'ventas de derechos, traspasos de valores o dividendos';
 const FAMILY_NAMES = { cash: 'efectivo', funds: 'fondos', stocks: 'acciones ni ETF' };
 /** «no tiene fondos ni acciones ni ETF importados» */
 const missingText = (missing) => `Esta cartera no tiene ${missing.map((name) => FAMILY_NAMES[name]).join(' ni ')} importados`;
@@ -184,7 +186,7 @@ function refresh() {
       const missing = range.missing.length ? missingText(range.missing) : null;
       if (range.overlap.source === 'coverage') {
         note.textContent = missing
-          ? `${missing}: se comprobará si la cuenta los tiene. Si hay anteriores a esa fecha, se leerá todo el historial y MyInvestor pedirá tu firma. Puedes elegir otra fecha en «Opciones avanzadas».`
+          ? `${missing}. Se buscarán órdenes ejecutadas antes de esa fecha: si hay alguna, se leerá todo el historial, con firma. No se comprueba lo que solo consta en el efectivo (${ONLY_IN_CASH}): si lo tuviste, elige una fecha anterior en «Opciones avanzadas».`
           : `Desde lo último importado (${showDay(range.overlap.edge)}), con ${range.portfolio.coverage.marginDays} días de margen. Lo ya importado no se duplica.`;
       } else if (range.overlap.source === 'missing') {
         note.textContent = `${missing}: se leerá todo el historial. Puedes elegir otra fecha en «Opciones avanzadas».`;

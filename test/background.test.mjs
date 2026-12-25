@@ -283,7 +283,7 @@ test('a read nobody collected is never replaced: it is collected or discarded fi
       popup,
     );
     assert.equal(refused.ok, false);
-    assert.match(refused.error, /aún no ha recogido/);
+    assert.match(refused.error, /aún no ha confirmado/);
     assert.equal(refused.run.id, first.id);
   }
   assert.equal((await collect()).bundle, valid);
