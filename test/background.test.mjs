@@ -569,6 +569,31 @@ test('financial-hub.js confirms a read only after its page received it, and hand
   assert.deepEqual([page.received, page.confirmed], [[valid], ['bundle-handed:r1', 'bundle-handed:r1']]);
 });
 
+test('financial-hub.js never confirms a read that is still on its way', async () => {
+  const page = await handoffPage();
+  await page.ask();
+  await page.ask();
+  await page.answer();
+  await page.answer();
+  // Two requests answered before the first message is dispatched: a reload now would lose it.
+  assert.deepEqual([page.received, page.confirmed], [[], []]);
+  await page.flush();
+  assert.deepEqual([page.received, page.confirmed], [[valid], ['bundle-handed:r1']]);
+
+  // The page moves once the message is posted: it is stopped there, not confirmed, and not lost.
+  const moved = await handoffPage();
+  await moved.ask();
+  await moved.answer();
+  moved.url = importUrlOf(PORTFOLIO_B);
+  await moved.flush();
+  assert.deepEqual([moved.received, moved.confirmed], [[], []]);
+  moved.url = importUrlOf(PORTFOLIO_A);
+  await moved.ask();
+  await moved.answer();
+  await moved.flush();
+  assert.deepEqual([moved.received, moved.confirmed], [[valid], ['bundle-handed:r1']]);
+});
+
 test('financial-hub.js posts nothing if the page moved to another destination before the answer', async () => {
   for (const elsewhere of [
     importUrlOf(PORTFOLIO_B),

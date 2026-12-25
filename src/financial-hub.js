@@ -12,8 +12,10 @@ const EXT_REQUEST = 'financial-hub:ext-request';
 const EXT_RESPONSE = 'financial-hub:ext-response';
 const BRIDGE_TIMEOUT_MS = 45_000;
 
-/** The reads this page already got: asking again confirms them again, without a second copy. */
-const handed = new Set();
+/** Reads posted to this window and not dispatched yet, with the address they are for. */
+const dispatching = new Map();
+/** Reads this page already got: asking again confirms them again, without a second copy. */
+const seen = new Set();
 const confirmHanded = (runId) => chrome.runtime.sendMessage({ type: 'bundle-handed', runId }).catch(() => {});
 
 /** Whether this page still is the import page of `url`: the site can move to another portfolio
@@ -28,22 +30,29 @@ function isAt(url) {
   );
 }
 
-window.addEventListener('message', async (event) => {
-  if (event.source !== window || event.origin !== window.location.origin) return;
-  if (event.data?.type !== READY || typeof event.data.broker !== 'string') return;
-  const pending = await chrome.runtime.sendMessage({ type: 'take-bundle', broker: event.data.broker });
+/** Asks for the read of this page and posts it, unless it is already on its way or here. */
+async function handOver(broker) {
+  const pending = await chrome.runtime.sendMessage({ type: 'take-bundle', broker });
   if (!pending?.bundle) return;
   const { bundle, bundleMessage, runId, url } = pending;
-  if (!isAt(url)) return;
-  if (handed.has(runId)) return void confirmHanded(runId);
-  const onDispatched = (own) => {
-    if (own.source !== window || own.data?.type !== bundleMessage || own.data.runId !== runId) return;
-    window.removeEventListener('message', onDispatched);
-    void confirmHanded(runId);
-  };
-  handed.add(runId);
-  window.addEventListener('message', onDispatched);
+  if (!isAt(url) || dispatching.has(runId)) return;
+  if (seen.has(runId)) return void confirmHanded(runId);
+  dispatching.set(runId, url);
   window.postMessage({ type: bundleMessage, bundle, runId }, window.location.origin);
+}
+
+// This listener is added before the page runs, so it sees every message first: a read whose page
+// moved elsewhere after posting it is stopped here, and only one that goes on is confirmed.
+window.addEventListener('message', (event) => {
+  if (event.source !== window || event.origin !== window.location.origin) return;
+  const { type, broker, runId } = event.data ?? {};
+  if (type === READY && typeof broker === 'string') return void handOver(broker);
+  if (!dispatching.has(runId)) return;
+  const url = dispatching.get(runId);
+  dispatching.delete(runId);
+  if (!isAt(url)) return void event.stopImmediatePropagation();
+  seen.add(runId);
+  void confirmHanded(runId);
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, reply) => {
