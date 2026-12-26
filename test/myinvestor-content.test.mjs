@@ -62,9 +62,10 @@ const account = {
 };
 
 /** Runs one read with an instant deterministic clock (zero real sleeps). */
-async function collect(changes = {}, { respond = null, from = '2026-09-01', to = '2026-09-30', dataset = {}, abortTimeouts = false } = {}) {
+async function collect(changes = {}, { respond = null, from = '2026-09-01', to = '2026-09-30', dataset = {}, abortTimeouts = false, history = null } = {}) {
   const api = { ...account, ...changes };
   const paths = [];
+  const urls = [];
   const answer = (path) => {
     if (path.includes('self-basic')) return { status: 200, data: api.securities };
     if (path.includes('cash-accounts/self')) return { status: 200, data: api.cash };
@@ -106,6 +107,7 @@ async function collect(changes = {}, { respond = null, from = '2026-09-01', to =
       document: { documentElement: { dataset: { ...dataset } } },
       fetch: async (url, { signal }) => {
         paths.push(new URL(url).pathname);
+        urls.push(url);
         if (respond) {
           const custom = await respond(url, signal, () => timeoutControllers.at(-1)?.abort(new Error('TimeoutError')));
           if (custom !== undefined) return custom;
@@ -122,9 +124,9 @@ async function collect(changes = {}, { respond = null, from = '2026-09-01', to =
         },
       },
     });
-    listener({ type: 'collect', runId: 'r', from, to }, null, () => {});
+    listener({ type: 'collect', runId: 'r', from, to, history }, null, () => {});
   });
-  return { ...message, paths };
+  return { ...message, paths, urls };
 }
 
 test('single and multi-account reads deliver valid v2 with opaque ids, balances and zero raw account ids', async () => {
@@ -222,5 +224,80 @@ test('a request that never ends aborts with a redacted timeout message, before o
     assert.equal(result.ok, false);
     assert.match(result.error, /^MyInvestor no respondió a tiempo en .*\/\{id\}\/orders\//);
     assert.doesNotMatch(result.error, /SEC-ID/);
+  }
+});
+
+test('a kind of order never imported is looked for in its whole history before trusting the range', async () => {
+  const history = { from: '2024-01-01', families: ['stocks'] };
+  const range = { from: '2026-09-01', to: '2026-09-30', history };
+  /** Answers the stock order list of any window before the range with `old`. */
+  const withOld = (old) => (url) => {
+    const query = new URL(url).searchParams;
+    if (!url.includes('/stock-orders?') || query.get('dateFrom') >= range.from) return undefined;
+    return { status: 200, json: async () => ({ payload: { data: query.get('dateFrom') === history.from ? old : [] } }) };
+  };
+  const askedFrom = (result, path) => result.urls.filter((url) => url.includes(path)).map((url) => new URL(url).searchParams.get('dateFrom')).sort();
+
+  // Nothing completed before the range: it stays as it is, without a signature.
+  for (const old of [[], [{ id: 'ST-0', status: 'CANCELLED', operation: 'X', marketId: 'NYS' }]]) {
+    const result = await collect({}, { ...range, respond: withOld(old) });
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(JSON.parse(result.bundle).range, { from: '2026-09-01', to: '2026-09-30' });
+    assert.equal(askedFrom(result, '/stock-orders?')[0], '2024-01-01');
+    assert.deepEqual(askedFrom(result, '/flows'), ['2026-09-01']);
+    assert.deepEqual(askedFrom(result, 'SEC-ID-1/orders?'), ['2026-09-01']); // imported before: not searched
+  }
+
+  // One completed: everything is read from the start, cash included, and the user is told why.
+  const old = [{ id: 'ST-0', status: 'COMPLETE', operation: 'COMPRA RV CONTADO', marketId: 'NYS' }];
+  const full = await collect({}, { ...range, respond: withOld(old), dataset: { fhDevice: 'x' } });
+  assert.equal(full.ok, true, full.error);
+  assert.equal(JSON.parse(full.bundle).range.from, '2024-01-01');
+  assert.deepEqual(askedFrom(full, '/flows'), ['2024-01-01']);
+  assert.ok(full.lines.some((line) => /acciones/.test(line) && /firma/.test(line)));
+  assert.ok(JSON.parse(full.bundle).accounts[0].stockOrders.some((order) => order.id === 'ST-0'));
+
+  // It needs the signature, so without the device it fails instead of reading less.
+  const blocked = await collect({}, { ...range, respond: withOld(old) });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /dispositivo/);
+});
+
+test('looking for older orders stops on an answer it cannot trust, never concluding there are none', async () => {
+  const history = { from: '2024-01-01', families: ['stocks'] };
+  const options = { from: '2026-09-01', to: '2026-09-30', history, dataset: { fhDevice: 'x' } };
+  const order = { id: 'ST-0', status: 'COMPLETE', operation: 'COMPRA RV CONTADO', marketId: 'NYS' };
+  const isOldStocks = (url) => url.includes('/stock-orders?') && new URL(url).searchParams.get('dateFrom') === history.from;
+  const json = (body) => ({ status: 200, json: async () => body });
+
+  for (const status of [undefined, null, '', 7]) {
+    const result = await collect({}, { ...options, respond: (url) => (isOldStocks(url) ? json({ payload: { data: [{ ...order, status }] } }) : undefined) });
+    assert.equal(result.ok, false, String(status));
+    assert.match(result.error, /orden sin estado/);
+  }
+
+  for (const failure of [{ success: false }, { ok: false }, { error: 'x-1' }, { error: { code: 1 } }, { errors: ['x-1'] }, { status: 'ERROR' }, { result: 'KO' }]) {
+    for (const body of [{ ...failure, payload: { data: [] } }, { payload: { ...failure, data: [] } }]) {
+      const result = await collect({}, { ...options, respond: (url) => (isOldStocks(url) ? json(body) : undefined) });
+      assert.equal(result.ok, false, JSON.stringify(body));
+      assert.match(result.error, /indicó un fallo/);
+      assert.doesNotMatch(result.error, /x-1/); // names only: the message reaches public reports
+    }
+  }
+  // Fields that say nothing went wrong are not a failure.
+  const fine = { success: true, error: null, errors: [], status: 'OK', payload: { data: [] } };
+  const quiet = await collect({}, { ...options, respond: (url) => (isOldStocks(url) ? json(fine) : undefined) });
+  assert.equal(quiet.ok, true, quiet.error);
+
+  // Seen while looking, gone (or no longer completed) in the read itself.
+  for (const later of [[], [{ ...order, status: 'PENDING' }]]) {
+    let asked = 0;
+    const result = await collect({}, {
+      ...options,
+      respond: (url) => (isOldStocks(url) ? json({ payload: { data: (asked += 1) === 1 ? [order] : later } }) : undefined),
+    });
+    assert.equal(asked, 2);
+    assert.equal(result.ok, false, JSON.stringify(later));
+    assert.match(result.error, /dejó de devolver una orden/);
   }
 });

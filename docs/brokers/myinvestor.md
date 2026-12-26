@@ -17,11 +17,20 @@
 2. Pulsa la extensión y elige pestaña:
    - **Actualizar cartera** (por defecto):
      - Si Financial Hub está conectado, elige tu cartera (se preselecciona automáticamente si solo
-       tienes una) y usa el rango recomendado (`recommendedFrom`) calculado por Financial Hub. Si
+       tienes una) y lee desde lo último importado que indica Financial Hub, con su margen. Si
        entra en los últimos 90 días, verás el aviso verde **Sin firma en el móvil**.
-     - Sin conexión directa a Financial Hub, lee automáticamente desde **14 días antes** de tu
-       última actualización aplicada en este navegador (para cubrir traspasos externos) o los
-       últimos 90 días. Si necesitas otra fecha, la tienes en **Opciones avanzadas**.
+     - Ese rango sale de lo ya importado en **esa cartera**: una lectura que no llegaste a aplicar
+       no lo mueve.
+     - Si a la cartera le falta un tipo de dato por importar, el popup lo dice. Sin **efectivo** se
+       lee todo el historial. Sin **fondos** o sin **acciones y ETF**, primero se busca en las
+       órdenes antiguas (no pide firma): si no hay ninguna ejecutada antes del rango, se sigue con
+       él; si la hay, se lee todo el historial, con firma. Esa búsqueda no ve lo que solo consta en
+       los movimientos de efectivo (ventas de derechos, traspasos de valores sin orden, dividendos):
+       si lo tuviste antes del rango, elige una fecha anterior en **Opciones avanzadas**.
+     - Sin conexión con Financial Hub la extensión no sabe desde qué día leer y no lo supone: te
+       pide abrir Financial Hub o elegir una fecha en **Opciones avanzadas** (lee además los
+       **14 días anteriores**, para cubrir traspasos externos). Lo repetido no se duplica. Si no
+       había una cartera elegida, la eliges en la página de importación de Financial Hub.
    - **Importar desde cero**: para una cartera nueva. No pide fecha manual: lee automáticamente
      desde el **01/01/2018** (lanzamiento de MyInvestor) hasta hoy en zona horaria `Europe/Madrid`
      y avisa de que pedirá firma en la app de MyInvestor (norma europea PSD2).
@@ -37,6 +46,10 @@
      Hub*).
    - En **carteras nuevas** o cuando haya incidencias o enmiendas que revisar, reutiliza y enfoca
      tu pestaña existente de Financial Hub en la vista de revisión sin duplicar pestañas.
+   - Si Financial Hub **no está abierto o no tiene la sesión iniciada**, se abre su página de
+     importación y la lectura queda **a la espera** hasta que llega a esa página, y solo a esa. Mientras
+     tanto no se puede empezar otra, para no perderla: ve a Financial Hub o pulsa **Descartar esta
+     lectura**. La página no confirma qué hace con el fichero: comprueba que aparece allí.
 
 ## Qué lee
 

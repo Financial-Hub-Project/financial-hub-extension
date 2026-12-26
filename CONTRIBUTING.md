@@ -83,7 +83,7 @@ Financial Hub.
   fallo), ambas sin valores del usuario.
 - `docs/brokers/<id>.md`: la guía de cada bróker (uso, qué lee, pendientes, limitaciones).
 - `src/popup.js`, `src/background.js`, `src/run.js` (estados de una lectura), `src/modes.js`
-  (modos *Actualizar una cartera* e *Importar desde cero*, sus fechas y el aviso de hueco) y
+  (modos *Actualizar una cartera* e *Importar desde cero*, y desde qué día lee cada uno) y
   `src/financial-hub.js`: el núcleo común; no deberías necesitar tocarlos para un bróker nuevo.
 - `docs/formato-del-paquete.md`: los formatos de paquete.
 
@@ -106,9 +106,11 @@ Financial Hub.
 3. **Registra el bróker** en `src/brokers.js` con `supported: false` hasta que Financial Hub acepte
    el formato. El popup entonces solo ofrece **Descargar el paquete** para él.
 4. **Añade el adaptador** en `src/brokers/<id>/content.js`, partiendo del de MyInvestor:
-   - responde a `chrome.runtime.onMessage` `{ type: 'collect', runId, from, to }` **en el acto**
+   - responde a `chrome.runtime.onMessage` `{ type: 'collect', runId, from, to, history }` **en el acto**
      con `{ ok: true }` (o `{ ok: false, busy: true }` si ya hay una lectura en esa pestaña) y lee
-     la cuenta después: una lectura puede durar minutos esperando una firma;
+     la cuenta después: una lectura puede durar minutos esperando una firma. `history` (o `null`)
+     es `{ from, families }`: los tipos de orden (`funds`, `stocks`) que la cartera nunca ha
+     importado; si hay alguna ejecutada antes de `from`, lee desde `history.from`;
    - informa del progreso con `chrome.runtime.sendMessage({ type: 'progress', runId, line })`;
    - al terminar envía `chrome.runtime.sendMessage({ type: 'collected', runId, ok: true, bundle:
      <cadena JSON>, lines })` o `{ type: 'collected', runId, ok: false, error: <mensaje para el

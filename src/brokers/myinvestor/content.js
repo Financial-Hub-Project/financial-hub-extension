@@ -349,19 +349,83 @@ function findTargetAccount(cashAccount, cashKind, secEntries) {
   return null;
 }
 
-async function collect({ from, to }, log, signal) {
-  checkCancelled(signal);
-  // Fail fast before fetching orders if the range exceeds 90 days and the device header was not captured yet.
+const orderReference = (order) => order.reference;
+const orderId = (order) => order.id;
+const fundOrdersOf = (account, signal) => (start, end) =>
+  list(`/cperf-server/api/v3/securities-accounts/${account.accountId}/orders?dateFrom=${start}&dateTo=${end}`, orderReference, signal);
+const stockOrdersOf = (account, signal) => (start, end) =>
+  list(`/broker/v2/stock-orders?stockAccountId=${account.accountId}&type=ALL&dateFrom=${start}&dateTo=${end}`, orderId, signal);
+
+/** Fails fast, before the long part, when the cash movements will need a signature and the device
+ * header was not captured yet. */
+function checkDevice(from, to) {
   if (daysBetween(from, to) > RECENT_DAYS - 1 && !document.documentElement.dataset.fhDevice) {
     throw new Error(
       'Para leer más de 90 días hace falta aprobar una firma en tu móvil. Navega un momento por MyInvestor y vuelve a intentarlo (falta el dispositivo).',
     );
   }
+}
+
+const ORDER_KINDS = {
+  funds: { name: 'fondos', read: fundOrdersOf, key: orderReference },
+  stocks: { name: 'acciones', read: stockOrdersOf, key: orderId },
+};
+
+/** The first kind of order in `history` with any completed between `history.from` and the day
+ * before `from`, with the ones found in that account, or null. Order lists need no signature,
+ * whatever their dates. An order whose state is unknown stops the read. */
+async function olderOrders(securities, history, from, log, signal) {
+  const until = day(new Date(Date.parse(`${from}T00:00:00Z`) - DAY_MS));
+  for (const family of history.families) {
+    const kind = ORDER_KINDS[family];
+    log(`Comprobando si hay órdenes de ${kind.name} anteriores…`, { phase: 'history' });
+    for (const account of securities) {
+      checkCancelled(signal);
+      const orders = await readWindows({
+        from: history.from,
+        to: until,
+        key: kind.key,
+        signal,
+        read: kind.read(account, signal),
+      });
+      if (orders.some((order) => typeof order.status !== 'string' || !order.status))
+        throw new Error('MyInvestor devolvió una orden sin estado: no se puede saber si falta en la cartera.');
+      const found = orders.filter((order) => order.status === 'COMPLETE').map((order) => String(kind.key(order)));
+      if (found.length) return { ...kind, family, accountId: account.accountId, found };
+    }
+  }
+  return null;
+}
+
+/** Fails when the read of a kind of order lacks a completed one that was already seen. */
+function checkStillThere(older, family, account, orders) {
+  if (older?.family !== family || older.accountId !== account.accountId) return;
+  const completed = new Set(orders.filter((order) => order.status === 'COMPLETE').map((order) => String(older.key(order))));
+  if (!older.found.every((id) => completed.has(id)))
+    throw new Error('MyInvestor dejó de devolver una orden que acababa de mostrar. Vuelve a intentarlo.');
+}
+
+async function collect({ from: asked, to, history }, log, signal) {
+  let from = asked;
+  checkCancelled(signal);
+  checkDevice(from, to);
 
   log('Leyendo cuentas…', { phase: 'accounts' });
   const securities = await list('/cperf-server/api/v2/securities-accounts/self-basic', undefined, signal);
   const cashAccounts = await list('/cperf-server/api/v2/cash-accounts/self', undefined, signal);
   checkAccounts(securities, cashAccounts);
+
+  // The portfolio never imported these kinds of order: if the account has older ones, the range
+  // asked for would leave them out, and they need their cash movements too.
+  const older = history ? await olderOrders(securities, history, from, log, signal) : null;
+  if (older) {
+    from = history.from;
+    log(
+      `Hay órdenes de ${older.name} anteriores que esta cartera no tiene: se lee todo el historial y MyInvestor pedirá tu firma.`,
+      { phase: 'history' },
+    );
+    checkDevice(from, to);
+  }
 
   const capturedAt = new Date().toISOString();
   const probed = { positions: false, managedPortfolios: false, pensionPlans: false };
@@ -380,21 +444,16 @@ async function collect({ from, to }, log, signal) {
     const fundOrders = [];
     const stockOrders = [];
 
-    const reference = (order) => order.reference;
     const funds = await readWindows({
       from,
       to,
-      key: reference,
+      key: orderReference,
       same: ['isin', 'operationType', 'currency'],
       exact: ['shares'],
       signal,
-      read: (start, end) =>
-        list(
-          `/cperf-server/api/v3/securities-accounts/${account.accountId}/orders?dateFrom=${start}&dateTo=${end}`,
-          reference,
-          signal,
-        ),
+      read: fundOrdersOf(account, signal),
     });
+    checkStillThere(older, 'funds', account, funds);
 
     for (let i = 0; i < funds.length; i += 1) {
       checkCancelled(signal);
@@ -420,20 +479,15 @@ async function collect({ from, to }, log, signal) {
       });
     }
 
-    const orderId = (order) => order.id;
     const stocks = await readWindows({
       from,
       to,
       key: orderId,
       same: ['operation', 'marketId'],
       signal,
-      read: (start, end) =>
-        list(
-          `/broker/v2/stock-orders?stockAccountId=${account.accountId}&type=ALL&dateFrom=${start}&dateTo=${end}`,
-          orderId,
-          signal,
-        ),
+      read: stockOrdersOf(account, signal),
     });
+    checkStillThere(older, 'stocks', account, stocks);
 
     for (let i = 0; i < stocks.length; i += 1) {
       checkCancelled(signal);
@@ -621,7 +675,9 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   };
   const to = isDay(message.to) ? message.to : day(new Date());
   const from = isDay(message.from) ? message.from : day(new Date(Date.now() - 89 * DAY_MS));
-  collect({ from, to }, log, controller?.signal ?? null)
+  const families = Object.keys(ORDER_KINDS).filter((name) => message.history?.families?.includes(name));
+  const history = families.length && isDay(message.history.from) && message.history.from < from ? { from: message.history.from, families } : null;
+  collect({ from, to, history }, log, controller?.signal ?? null)
     .then((bundle) => ({ type: 'collected', runId, ok: true, bundle: JSON.stringify(bundle), lines }))
     .catch((error) =>
       error?.cancelled

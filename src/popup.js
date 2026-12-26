@@ -1,11 +1,11 @@
-// The popup: shows Financial Hub connection status, picks update vs new mode (with smart date
-// range from Financial Hub coverage or 14-day local overlap), tracks granular progress with
+// The popup: shows Financial Hub connection status, picks update vs new mode (an update starts
+// where Financial Hub says the portfolio was last imported, or at a picked day), tracks granular progress with
 // cancel support, confirms clean imports inline without leaving the broker tab, and offers a
 // guided Explore checklist for contributing new products or brokers without personal data.
 
 import { BROKERS, brokerForUrl } from './brokers.js';
 import { matchExploreChecklist, MYINVESTOR_EXPLORE_CHECKLIST, readRecording, startRecording } from './explorer.js';
-import { DEFAULT_NEW_FROM, gapAfter, OVERLAP_DAYS, rangeFor, showDay, todayOf } from './modes.js';
+import { DEFAULT_NEW_FROM, OVERLAP_DAYS, rangeFor, showDay, todayOf } from './modes.js';
 import { apiMap, failureReport } from './report.js';
 import { signaturePrompt } from './run.js';
 
@@ -15,6 +15,7 @@ const TITLES = {
   running: 'Lectura en curso',
   preview: 'Lista para confirmar',
   applied: 'Cartera actualizada',
+  waiting: 'Esperando a Financial Hub',
   delivered: 'Enviado a Financial Hub',
   ready: 'Paquete listo',
   saved: 'Paquete descargado',
@@ -32,7 +33,6 @@ const web = /^https?:/.test(tab?.url ?? '');
 /** Current UI state. */
 let currentMode = 'update';
 let shown = null;
-let lastTo = null;
 let fhState = { connected: false, signedIn: false, portfolios: [] };
 let versionState = { status: 'unknown' };
 
@@ -109,7 +109,6 @@ function currentRange() {
   const manual = $('use-manual-date').checked;
   const manualValue = $('manual-date').value;
   const portfolio = selectedPortfolio();
-  const coverageFrom = portfolio?.coverage?.recommendedFrom ?? null;
   return {
     mode: currentMode,
     portfolioId: currentMode === 'update' ? (portfolio?.id ? String(portfolio.id) : null) : null,
@@ -120,12 +119,26 @@ function currentRange() {
       from: manual ? manualValue : '',
       today,
       recentDays: broker.recentDays,
-      lastTo,
-      coverageFrom,
+      coverage: portfolio?.coverage,
       defaultNewFrom: broker.launchDate ?? DEFAULT_NEW_FROM,
     }),
   };
 }
+
+/** Why the start of an update is unknown, and what to do about it. */
+function unknownStart() {
+  const pick = 'o elige una fecha en «Opciones avanzadas»';
+  if (!fhState.connected || !fhState.signedIn)
+    return `Abre Financial Hub con tu sesión iniciada para leer desde lo último que importaste, ${pick}.`;
+  if (!fhState.portfolios.length) return `Aún no tienes una cartera de ${broker.name}: usa «Importar desde cero».`;
+  return `Financial Hub no ha podido decir hasta qué día llega esta cartera: vuelve a abrir esta ventana, ${pick}.`;
+}
+
+/** What only the cash movements show, so looking at the order lists cannot find it. */
+const ONLY_IN_CASH = 'ventas de derechos, traspasos de valores o dividendos';
+const FAMILY_NAMES = { cash: 'efectivo', funds: 'fondos', stocks: 'acciones ni ETF' };
+/** «no tiene fondos ni acciones ni ETF importados» */
+const missingText = (missing) => `Esta cartera no tiene ${missing.map((name) => FAMILY_NAMES[name]).join(' ni ')} importados`;
 
 function setMode(mode) {
   currentMode = mode === 'new' ? 'new' : 'update';
@@ -155,6 +168,13 @@ function refresh() {
       badge.className = 'badge warn';
       badge.textContent = range.error;
       note.textContent = '';
+    } else if (range.unknown) {
+      badge.className = 'badge warn';
+      badge.textContent = 'Falta saber desde qué día leer';
+      note.textContent = unknownStart();
+    } else if (!range.needsSignature && range.history) {
+      badge.className = 'badge warn';
+      badge.textContent = `Desde ${showDay(range.from)} · Puede pedir firma en la app`;
     } else if (!range.needsSignature) {
       badge.className = 'badge ok';
       badge.textContent = `Desde ${showDay(range.from)} · Sin firma en el móvil`;
@@ -162,25 +182,16 @@ function refresh() {
       badge.className = 'badge warn';
       badge.textContent = `Desde ${showDay(range.from)} · >${broker.recentDays} días · Pedirá firma en la app`;
     }
-    if (!range.error) {
-      const margin = range.portfolio?.coverage?.marginDays;
-      const unknown = gapAfter({
-        lastTo,
-        coverageFrom: range.portfolio?.coverage?.recommendedFrom,
-        today,
-      });
-      if (range.overlap?.source === 'coverage') {
-        note.textContent = Number.isFinite(margin)
-          ? `Rango calculado por Financial Hub (incluye ${margin} días de margen). Lo ya importado no se duplica.`
-          : 'Rango calculado por Financial Hub según tus últimos datos. Lo ya importado no se duplica.';
-      } else if (range.overlap?.source === 'delivery') {
-        note.textContent = `Incluye ${OVERLAP_DAYS} días antes de tu última actualización (${showDay(range.overlap.edge)}) para cubrir traspasos externos.`;
-      } else if (range.overlap?.source === 'picked') {
-        note.textContent = `Fecha manual: se leerá desde ${showDay(range.from)} (${OVERLAP_DAYS} días antes del ${showDay(range.overlap.edge)}).`;
-      } else if (unknown) {
-        note.textContent = `Leerá los últimos ${broker.recentDays} días. Si llevas más tiempo sin actualizar, abre Financial Hub o elige una fecha en «Opciones avanzadas».`;
+    if (!range.error && !range.unknown) {
+      const missing = range.missing.length ? missingText(range.missing) : null;
+      if (range.overlap.source === 'coverage') {
+        note.textContent = missing
+          ? `${missing}. Se buscarán órdenes ejecutadas antes de esa fecha: si hay alguna, se leerá todo el historial, con firma. No se comprueba lo que solo consta en el efectivo (${ONLY_IN_CASH}): si lo tuviste, elige una fecha anterior en «Opciones avanzadas».`
+          : `Desde lo último importado (${showDay(range.overlap.edge)}), con ${range.portfolio.coverage.marginDays} días de margen. Lo ya importado no se duplica.`;
+      } else if (range.overlap.source === 'missing') {
+        note.textContent = `${missing}: se leerá todo el historial. Puedes elegir otra fecha en «Opciones avanzadas».`;
       } else {
-        note.textContent = '';
+        note.textContent = `Fecha manual: se leerá desde ${showDay(range.from)} (${OVERLAP_DAYS} días antes del ${showDay(range.overlap.edge)}).${missing ? ` ${missing}: lo anterior a esa fecha no se leerá.` : ''}`;
       }
     }
   } else {
@@ -278,9 +289,12 @@ function render(run) {
   // Applied confirmation card.
   $('applied-card').hidden = run.status !== 'applied';
 
-  // Delivered card (when opened in FH for review or fallback).
-  $('delivered-card').hidden = run.status !== 'delivered';
-  if (run.status === 'delivered') {
+  // Handed to Financial Hub: collected there for review, or still waiting for it.
+  const waiting = run.status === 'waiting';
+  $('delivered-card').hidden = !waiting && run.status !== 'delivered';
+  $('delivered-card').className = waiting ? 'card warn' : 'card';
+  $('discard').hidden = !waiting;
+  if (!$('delivered-card').hidden) {
     $('delivered-text').textContent = run.lines.at(-1) ?? 'Revisa y confirma la importación en Financial Hub.';
   }
 
@@ -304,6 +318,8 @@ async function start(purpose) {
   notice(null);
   const range = currentRange();
   if (range.error) return notice(range.error);
+  // Guessing the start could skip movements; a download is only for tests.
+  if (range.unknown && purpose === 'sync') return notice(unknownStart(), 'warn');
   setReading(true);
   const answer = await chrome.runtime
     .sendMessage({
@@ -314,6 +330,7 @@ async function start(purpose) {
       mode: range.mode,
       from: range.from,
       to: range.to,
+      history: range.history,
       portfolioId: range.portfolioId,
     })
     .catch((error) => ({ ok: false, error: String(error.message ?? error) }));
@@ -348,7 +365,6 @@ if (broker) {
   $('manual-date').max = today;
   $('controls').hidden = false;
   $('sync').hidden = !broker.supported;
-  lastTo = (await chrome.storage.local.get(`lastTo:${broker.id}`))[`lastTo:${broker.id}`] ?? null;
   populatePortfolios();
   $('tab-update').addEventListener('click', () => setMode('update'));
   $('tab-new').addEventListener('click', () => setMode('new'));
@@ -384,14 +400,17 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-$('cancel').addEventListener('click', async () => {
+async function cancelShown() {
   if (!shown) return;
+  notice(null);
   $('cancel').disabled = true;
   const answer = await chrome.runtime
     .sendMessage({ type: 'cancel', broker: shown.broker, runId: shown.id })
     .catch(() => null);
   if (answer?.run) render(answer.run);
-});
+}
+$('cancel').addEventListener('click', cancelShown);
+$('discard').addEventListener('click', cancelShown);
 
 $('confirm-apply').addEventListener('click', async () => {
   if (!shown || shown.status !== 'preview') return;
@@ -421,8 +440,10 @@ $('open-portfolio').addEventListener('click', () => {
 });
 
 $('open-delivered').addEventListener('click', () => {
-  const path = shown?.reviewUrl || '/carteras/importar';
-  chrome.runtime.sendMessage({ type: 'open-fh', path }).catch(() => {});
+  const message = shown?.reviewUrl
+    ? { type: 'open-fh', path: shown.reviewUrl }
+    : { type: 'open-delivery', broker: shown?.broker };
+  chrome.runtime.sendMessage(message).catch(() => {});
 });
 
 $('save').addEventListener('click', () => shown?.status === 'ready' && saveBundle(shown));

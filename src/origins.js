@@ -49,10 +49,15 @@ export function originUrl(origin, path = '/carteras') {
   return new URL('/carteras', origin).href;
 }
 
+/** Whether an address is the import page at that origin. */
+export function isImportUrl(value, origin) {
+  const url = parsed(value);
+  if (!url || url.origin !== origin) return false;
+  return url.pathname === IMPORT_PATH || url.pathname.startsWith(`${IMPORT_PATH}/`);
+}
+
 /** Whether a message comes from the top frame of the import page at that origin. */
 export function fromImportPage(sender, origin) {
   if (!sender?.tab || sender.frameId !== 0) return false;
-  const url = parsed(sender.url);
-  if (!url || url.origin !== origin || (sender.origin !== undefined && sender.origin !== origin)) return false;
-  return url.pathname === IMPORT_PATH || url.pathname.startsWith(`${IMPORT_PATH}/`);
+  return (sender.origin === undefined || sender.origin === origin) && isImportUrl(sender.url, origin);
 }

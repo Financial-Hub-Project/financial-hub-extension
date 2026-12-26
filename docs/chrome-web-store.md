@@ -52,7 +52,7 @@ Financial Hub cuando el usuario lo pide.
 
 | Permiso | Justificación |
 | --- | --- |
-| `storage` | Estado de la lectura en curso y paquete validado hasta que se entrega (almacenamiento de sesión); fecha de la última entrega por bróker, para avisar de huecos (local). |
+| `storage` | Estado de la lectura en curso y paquete validado hasta que llega a la página de Financial Hub abierta para él o el usuario lo descarta (almacenamiento de sesión, que se borra al cerrar el navegador). |
 | `activeTab` | **Explorar** actúa solo en la pestaña donde se pulsa, sin acceso permanente a otras webs. |
 | `scripting` | Inyecta en esa pestaña el registrador de **Explorar** y lee su resultado. |
 | `https://newapp.myinvestor.es/*` | La web del bróker, donde corre el adaptador que lee la cuenta con la sesión de la página. |
