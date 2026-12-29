@@ -6,15 +6,25 @@ globalThis.fhLists = (() => {
   const DAY_MS = 86_400_000;
   /** Orders are asked for one year at a time instead of one range of several years. */
   const WINDOW_DAYS = 365;
+  /** An order list this long is read again in halves: MyInvestor cuts the cash list without an error
+   * (see `readCash`), and nothing in an order list would say so. Shorter ones are not cut:
+   * about 150 orders are known to arrive for one year. */
+  const LONG_LIST = 100;
+  /** The most cash movements MyInvestor has been seen to return at once. */
+  const CASH_LIMIT = 209;
+  /** Movements this recent need no signature, so they are asked for apart from the older ones. */
+  const RECENT_DAYS = 90;
   const MAX_PAGES = 50;
   const NESTED = ['pagination', 'paging', 'pageable', 'page', 'meta'];
   const SIGNALS = {
     page: { keys: ['page', 'pageNumber', 'currentPage'], type: 'number' },
     pages: { keys: ['totalPages', 'pageCount'], type: 'number' },
     total: { keys: ['totalElements', 'totalCount', 'totalItems', 'totalRecords', 'totalResults'], type: 'number' },
-    more: { keys: ['hasNext', 'hasMore', 'hasNextPage'], type: 'boolean' },
+    more: { keys: ['hasNext', 'hasMore', 'hasNextPage', 'hasMoreResults'], type: 'boolean' },
     last: { keys: ['last', 'isLast', 'lastPage'], type: 'boolean' },
   };
+
+  const USE_FILES = 'Para esta cuenta, importa los Excel de Inversis en Financial Hub.';
 
   const shift = (day, days) =>
     new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
@@ -51,12 +61,26 @@ globalThis.fhLists = (() => {
     return done[0] ?? cancelled[0] ?? versions.at(-1);
   }
 
+  /** The items of one window, plus those of its halves while it is suspiciously long: the halves
+   * bring whatever a silent limit left out. */
+  async function readWindow(start, end, read, signal) {
+    if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
+    const items = await read(start, end);
+    if (items.length < LONG_LIST) return items;
+    if (start === end) throw new Error(`MyInvestor devolvió demasiadas órdenes de un mismo día para saber si están todas. ${USE_FILES}`);
+    const middle = shift(start, Math.floor((Date.parse(end) - Date.parse(start)) / DAY_MS / 2));
+    return [
+      ...items,
+      ...(await readWindow(start, middle, read, signal)),
+      ...(await readWindow(shift(middle, 1), end, read, signal)),
+    ];
+  }
+
   /** A list read window by window over [from, to], each item once by `key` (see `reconcile`). */
   async function readWindows({ from, to, read, key, days, same = [], exact = [], signal }) {
     const byKey = new Map();
     for (const [start, end] of dateWindows(from, to, days)) {
-      if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
-      for (const item of await read(start, end)) {
+      for (const item of await readWindow(start, end, read, signal)) {
         const id = text(key(item));
         if (!id) throw new Error('MyInvestor devolvió una orden sin referencia.');
         if (!byKey.has(id)) byKey.set(id, []);
@@ -207,13 +231,91 @@ globalThis.fhLists = (() => {
     return all;
   }
 
-  /** Fails when a response read in one request (the signed cash movements) says it has more. */
-  function checkComplete(body, count) {
-    const info = firstPaging(body);
-    if (hasMore(info, count, 1))
-      throw new Error(
-        `MyInvestor devolvió los movimientos en varias páginas y la extensión aún no las recorre (${info.signals.join(', ')}).`,
-      );
+  /** A decimal as an integer of ten-thousandths, so that balances add up exactly; NaN if it is not one. */
+  const units = (value) =>
+    typeof value === 'number' || (typeof value === 'string' && /^-?\d+(?:\.\d+)?$/.test(value))
+      ? Math.round(Number(value) * 10_000)
+      : NaN;
+
+  const unproven = (what) => new Error(`MyInvestor ${what}, así que pueden faltar movimientos de efectivo. ${USE_FILES}`);
+
+  /** One cash response as movements, oldest first, whose balances follow one another, and whether
+   * it says that more are left (undefined when it does not say). */
+  function cashPart(body, start, end) {
+    const data = isObject(body) && 'payload' in body ? body.payload?.data : body;
+    const list = requireList(data?.flowList);
+    const more = hasMore(firstPaging(body), list.length, 1);
+    const rows = list.map((flow) => {
+      const day = String(flow.operationDate ?? '').slice(0, 10);
+      const after = units(flow.totalBalance);
+      const size = Math.abs(units(flow.amount));
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(after + size) || !['IN', 'OUT'].includes(flow.flowType))
+        throw unproven('devolvió un movimiento sin fecha, importe o saldo');
+      if (day < start || day > end) throw unproven('devolvió movimientos de otras fechas');
+      return { flow, day, before: after - (flow.flowType === 'IN' ? size : -size), after };
+    });
+    const follows = (sorted) =>
+      sorted.every((row, i) => !i || (sorted[i - 1].day <= row.day && sorted[i - 1].after === row.before));
+    // MyInvestor lists them newest first.
+    const sorted = [[...rows].reverse(), rows].find(follows);
+    if (!sorted) throw unproven('devolvió saldos que no encadenan');
+    // Empty lists have only been seen with both balances at 0, so theirs prove nothing.
+    if (sorted.length)
+      for (const [name, value] of [['startBalance', sorted[0].before], ['endBalance', sorted.at(-1).after]])
+        if (data[name] != null && units(data[name]) !== value) throw unproven('devolvió un saldo que no cuadra con sus movimientos');
+    return { data, rows: sorted, more };
+  }
+
+  /**
+   * Every cash movement of an account over [from, to], newest first, with its first and last balance.
+   * MyInvestor answers with the oldest movements of the range up to a limit, so a list that says it
+   * has more, or that reaches the known limit, goes on from its last day: that day is read again
+   * whole, because the cut may fall in the middle of it. Nothing is ever removed for being equal to
+   * another movement. The read fails unless every balance follows from the one before, also from one
+   * answer to the next, and what was left out turns up where it should.
+   *
+   * `read(start, end)` fetches one response body; `onMore(said)` is told that another is needed and
+   * whether MyInvestor said so itself.
+   */
+  async function readCash({ from, to, read, onMore = () => {}, signal }) {
+    const recent = shift(to, 1 - RECENT_DAYS);
+    const ranges = from < recent ? [[from, shift(recent, -1)], [recent, to]] : [[from, to]];
+    const all = [];
+    let empty = null;
+    const add = (rows) => {
+      if (rows.length && all.length && all.at(-1).after !== rows[0].before)
+        throw unproven('devolvió dos tramos cuyos saldos no encadenan');
+      all.push(...rows);
+    };
+    for (const [first, end] of ranges) {
+      let start = first;
+      let left = null;
+      for (let count = 1; ; count += 1) {
+        if (signal?.aborted) throw signal.reason ?? new Error('Lectura cancelada.');
+        const { data, rows, more } = cashPart(await read(start, end), start, end);
+        if (left) {
+          const same = left.rows.every(({ day, before, after }, i) => rows[i]?.day === day && rows[i].before === before && rows[i].after === after);
+          if (!same) throw unproven('devolvió datos distintos al pedir dos veces el mismo día');
+          // Nothing new after the cut: what is missing is somewhere else.
+          if (rows.length === left.rows.length && left.more !== false) throw unproven('cortó la lista y no devuelve el resto');
+        }
+        if (!more && rows.length < CASH_LIMIT) {
+          if (!rows.length) empty = data;
+          add(rows);
+          break;
+        }
+        const last = rows.at(-1)?.day;
+        if (!last || last === start || count >= MAX_PAGES) throw unproven('no devuelve completo el efectivo de un mismo día');
+        onMore(more === true);
+        add(rows.filter((row) => row.day < last));
+        left = { rows: rows.filter((row) => row.day === last), more };
+        start = last;
+      }
+    }
+    const [opening, closing] = all.length
+      ? [all[0].before / 10_000, all.at(-1).after / 10_000]
+      : [empty?.startBalance, empty?.endBalance];
+    return { flows: all.map((row) => row.flow).reverse(), startBalance: opening, endBalance: closing };
   }
 
   /** Validates the account lists before reading orders or movements. Version 2 groups multiple
@@ -231,5 +333,5 @@ globalThis.fhLists = (() => {
       throw new Error('MyInvestor devolvió cuentas duplicadas con el mismo identificador.');
   }
 
-  return { dateWindows, readWindows, readPages, requireList, checkComplete, checkAccounts };
+  return { dateWindows, readWindows, readPages, requireList, readCash, checkAccounts, RECENT_DAYS, USE_FILES };
 })();

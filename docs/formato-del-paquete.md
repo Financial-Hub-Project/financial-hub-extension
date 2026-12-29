@@ -120,6 +120,11 @@ Notas de MyInvestor:
 - Los movimientos de los últimos 90 días llegan al momento; un rango más largo necesita que el
   titular lo apruebe en la app de MyInvestor (el adaptador comprueba antes de leer órdenes que ya
   tiene el id de dispositivo, envía la solicitud y la espera con soporte de cancelación).
+- Los movimientos van del más nuevo al más antiguo y cada `totalBalance` sale del anterior.
+  `startBalance` es el saldo antes del más antiguo y `endBalance` el que deja el más nuevo; sin
+  movimientos solo se ha visto 0 en los dos, así que no prueban el saldo de la cuenta.
+- Los paquetes de la versión 0.2.1 o anterior con exactamente 209 movimientos en una cuenta están
+  casi siempre cortados: les faltan los más recientes.
 - Las órdenes de un rango largo se piden por ventanas de un año y se deduplican por `reference` /
   `id`, conservando la versión `COMPLETE`.
 - El importe del listado de órdenes de fondos es una estimación al dar la orden; el importe

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'bun:test';
 import { validateBundle } from '../src/validate.js';
+import { answer as cashAnswer, spread } from './cash-api.mjs';
 
 // Critical adapter invariants against an invented API: opaque account IDs (zero raw IDs/aliases),
 // fail-fast >90d device check, bounded GET retries with instant fake clock, mandatory-piece checks
@@ -71,12 +72,19 @@ async function collect(changes = {}, { respond = null, from = '2026-09-01', to =
     if (path.includes('cash-accounts/self')) return { status: 200, data: api.cash };
     if (path.includes('/positions') || path.includes('managed-portfolios/self') || path.includes('pension-plans/self'))
       return { status: 404, data: null };
-    if (path.includes('/flows')) return { status: 200, data: api.flows };
+    if (path.includes('/flows')) {
+      if (!api.flows?.flowList?.every(Boolean)) return { status: 200, data: api.flows };
+      const { dateFrom, dateTo } = Object.fromEntries(new URL(path).searchParams);
+      const flowList = api.flows.flowList.filter(({ operationDate }) => operationDate.slice(0, 10) >= dateFrom && operationDate.slice(0, 10) <= dateTo);
+      return { status: 200, data: flowList.length ? { ...api.flows, flowList } : { flowList, startBalance: 0, endBalance: 0 } };
+    }
     if (path.includes('/stock-orders/')) return { status: 200, data: api.stockDetail };
     if (path.includes('/stock-orders?')) return { status: 200, data: api.stocks };
     return { status: 200, data: path.includes('/orders/') ? api.fundDetail : api.funds };
   };
   let listener;
+  let tell;
+  const cancel = () => tell();
   const timers = new Set();
   const fakeSetTimeout = (fn) => {
     const id = {};
@@ -105,11 +113,11 @@ async function collect(changes = {}, { respond = null, from = '2026-09-01', to =
       clearTimeout: fakeClearTimeout,
       localStorage: { getItem: () => 'synthetic' },
       document: { documentElement: { dataset: { ...dataset } } },
-      fetch: async (url, { signal }) => {
+      fetch: async (url, { signal, headers }) => {
         paths.push(new URL(url).pathname);
         urls.push(url);
         if (respond) {
-          const custom = await respond(url, signal, () => timeoutControllers.at(-1)?.abort(new Error('TimeoutError')));
+          const custom = await respond(url, signal, () => timeoutControllers.at(-1)?.abort(new Error('TimeoutError')), headers, cancel);
           if (custom !== undefined) return custom;
         }
         const res = answer(url);
@@ -124,6 +132,7 @@ async function collect(changes = {}, { respond = null, from = '2026-09-01', to =
         },
       },
     });
+    tell = () => listener({ type: 'collect-cancel', runId: 'r' }, null, () => {});
     listener({ type: 'collect', runId: 'r', from, to, history }, null, () => {});
   });
   return { ...message, paths, urls };
@@ -253,7 +262,7 @@ test('a kind of order never imported is looked for in its whole history before t
   const full = await collect({}, { ...range, respond: withOld(old), dataset: { fhDevice: 'x' } });
   assert.equal(full.ok, true, full.error);
   assert.equal(JSON.parse(full.bundle).range.from, '2024-01-01');
-  assert.deepEqual(askedFrom(full, '/flows'), ['2024-01-01']);
+  assert.deepEqual(askedFrom(full, '/flows'), ['2024-01-01', '2026-07-03']);
   assert.ok(full.lines.some((line) => /acciones/.test(line) && /firma/.test(line)));
   assert.ok(JSON.parse(full.bundle).accounts[0].stockOrders.some((order) => order.id === 'ST-0'));
 
@@ -299,5 +308,76 @@ test('looking for older orders stops on an answer it cannot trust, never conclud
     assert.equal(asked, 2);
     assert.equal(result.ok, false, JSON.stringify(later));
     assert.match(result.error, /dejó de devolver una orden/);
+  }
+});
+
+/** A phone that signs, and a cash API that asks for it before `free`: `accepts(id, path)` says whether
+ * a signature serves a request, and `states` what each signature becomes. */
+function signedCash(movements, { free = '2026-07-03', accepts = () => true, refusal = null, states = [], onAsk = () => {} } = {}) {
+  const json = (status, data) => ({ status, json: async () => ({ payload: { data } }) });
+  const seen = { sent: 0, headers: [] };
+  let asked = 0;
+  const respond = (url, _signal, _timeout, headers, cancel) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.includes('/signature/')) {
+      if (searchParams.has('method')) {
+        seen.sent += 1;
+        return json(200, {});
+      }
+      const state = states[seen.sent - 1] ?? 'COMPLETE';
+      if (state === 'STOP') cancel();
+      return json(200, { status: state });
+    }
+    if (!pathname.endsWith('/flows')) return undefined;
+    const from = searchParams.get('dateFrom');
+    const signature = headers['x-signature-id'] ?? null;
+    seen.headers.push(signature);
+    onAsk(seen.headers.length, cancel);
+    if (from < free) {
+      if (!signature) return json(202, { signatureRequestId: `SIG-${(asked += 1)}` });
+      if (!accepts(signature, from)) return refusal ? json(refusal, null) : json(202, { signatureRequestId: `SIG-${(asked += 1)}` });
+    }
+    return json(200, cashAnswer(movements, from, searchParams.get('dateTo')));
+  };
+  return { respond, seen };
+}
+const LONG = { from: '2018-01-01', to: '2026-09-30', dataset: { fhDevice: 'x' } };
+
+test('one approval serves every range of a long account, and the recent one goes without it', async () => {
+  const { respond, seen } = signedCash(spread('2024-01-10', 500, 3));
+  const result = await collect({}, { ...LONG, respond });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(validateBundle(result.bundle), []);
+  const [cash] = JSON.parse(result.bundle).accounts[0].cash;
+  assert.equal(cash.flows.length, 500);
+  assert.deepEqual([cash.startBalance, cash.endBalance], [100, 650]);
+  assert.equal(seen.sent, 1);
+  assert.deepEqual(seen.headers, [null, 'SIG-1', 'SIG-1', 'SIG-1', null]);
+  assert.ok(result.lines.includes('500 movimientos de efectivo leídos (4 peticiones, 1 firmas).'), result.lines.join('\n'));
+});
+
+test('a signature that does not serve the next range stops the read and points to the files', async () => {
+  for (const refusal of [null, 400, 401, 403]) {
+    const { respond, seen } = signedCash(spread('2024-01-10', 500, 3), { refusal, accepts: (_id, from) => from === LONG.from });
+    const result = await collect({}, { ...LONG, respond });
+    assert.equal(result.ok, false, String(refusal));
+    assert.match(result.error, /otra firma.*Excel de Inversis/);
+    assert.ok(result.error.length <= 300);
+    assert.equal(result.bundle, undefined);
+    assert.equal(seen.sent, 1);
+  }
+});
+
+test('a rejected signature in the second account, or a cancellation half way, delivers nothing', async () => {
+  const movements = spread('2024-01-10', 500, 3);
+  const cash = [...account.cash, { accountUuid: 'CASH-ID-2', currency: 'USD', type: 'STANDARD' }];
+  const rejected = await collect({ cash }, { ...LONG, ...signedCash(movements, { states: ['COMPLETE', 'REJECTED'] }) });
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /se rechazó/);
+
+  for (const options of [{ states: ['STOP'] }, { onAsk: (count, cancel) => count === 3 && cancel() }]) {
+    const { respond } = signedCash(movements, options);
+    const result = await collect({}, { ...LONG, respond });
+    assert.deepEqual([result.ok, result.cancelled, result.bundle], [false, true, undefined]);
   }
 });

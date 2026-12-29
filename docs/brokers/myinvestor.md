@@ -63,8 +63,16 @@
   carteras gestionadas y planes de pensiones (nunca falla la lectura si un endpoint no existe o el
   usuario no tiene esos productos).
 
+**Efectivo completo.** MyInvestor corta la lista de movimientos cuando es larga (se han visto 209 como
+máximo, los más antiguos del rango) y lo dice solo en el campo `hasMoreResults`. La extensión sigue
+desde el último día recibido, que vuelve a leer entero, hasta tenerlos todos, y no quita movimientos
+por ser iguales. Comprueba que cada saldo sale del anterior, también entre un tramo y el siguiente.
+Si algo no cuadra, o un solo día llega al máximo, la lectura se detiene y pide usar los Excel de
+Inversis.
+
 Las órdenes se piden por tramos de un año con deduplicación y reintentos acotados (hasta 2 en
-errores de red, `429` o `5xx`). La lectura se detiene sin entregar nada si una respuesta obligatoria
+errores de red, `429` o `5xx`). No se conoce un máximo en esas listas, pero la API tampoco lo diría:
+si un tramo trae 100 órdenes o más, se lee otra vez en dos mitades. La lectura se detiene sin entregar nada si una respuesta obligatoria
 llega vacía, con paginación contradictoria o con conflictos en una misma referencia.
 
 ## Colaborar con cuentas complejas (Modo Explorar guiado)
@@ -89,6 +97,9 @@ quieres ayudar a mejorar la cobertura:
   se interrumpe y hay que repetirla.
 - La firma de más de 90 días necesita que hayas navegado un momento por la web (la extensión
   aprende así el id de dispositivo que exige MyInvestor).
+- Se pide una firma por cuenta de efectivo. En las cuentas largas esa firma se prueba también con los
+  tramos siguientes; si MyInvestor pide otra, la lectura se detiene sin entregar nada. Falta
+  comprobarlo con una cuenta real de más de 209 movimientos.
 
 ## Probarlo
 

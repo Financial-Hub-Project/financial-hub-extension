@@ -196,6 +196,8 @@ Problemas habituales:
 | "La sesión … ha caducado" / HTTP 401 | Caducó el token del bróker | Recarga la web del bróker (renueva la sesión) y repite |
 | HTTP 202 en vez de datos (MyInvestor) | El rango necesita aprobación en la app | Aprueba la solicitud en la app del bróker; puedes cerrar el popup, la lectura sigue en la pestaña |
 | "MyInvestor devolvió una lista con más páginas…" | La API pagina una lista y la extensión no sabe pedir la página siguiente | Abre una issue «Fallo» con el informe (lleva los nombres de los campos de paginación, sin valores) y el mapa de la API de esa página |
+| "…pueden faltar movimientos de efectivo" (MyInvestor) | Los movimientos recibidos no demuestran estar completos: saldos que no encadenan, un corte que no se puede seguir o un día que llega al máximo | Importa los Excel de Inversis y abre una issue «Fallo» con el informe |
+| "MyInvestor pide otra firma…" | La firma aprobada no vale para los tramos siguientes de una cuenta larga | Importa los Excel de Inversis |
 | No llega nada al móvil (MyInvestor) | La firma se creó pero no se envió | Navega un momento por el bróker para que `hook.js` aprenda el id de dispositivo y repite |
 | "El paquete no es válido: …" | El adaptador generó una forma incorrecta o una clave prohibida | Arregla el adaptador; `bun run validate` sobre el fichero descargado enseña todos los problemas |
 | Error de CORS en la consola | La API rechaza peticiones desde el origen de la página | Llama a la API que usa la propia web, desde el content script, no desde el service worker |
