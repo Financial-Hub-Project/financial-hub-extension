@@ -298,6 +298,17 @@ async function bridgeCall(tabId, origin, action, payload = {}) {
   }
 }
 
+/** Chrome stops this worker after 30 seconds without a call to its APIs, and with the popup closed
+ * nobody else would hear how `work` ends. */
+async function awake(work) {
+  const beat = setInterval(() => void chrome.runtime.getPlatformInfo(), 20_000);
+  try {
+    return await work;
+  } finally {
+    clearInterval(beat);
+  }
+}
+
 /** The kinds of order whose older history the adapter has to look into first (modes.js), or null. */
 function orderHistory({ from, history }) {
   const families = ['funds', 'stocks'].filter((name) => history?.families?.includes?.(name));
@@ -504,7 +515,7 @@ const handlers = {
     if (begun.error) return { ok: false, error: begun.error };
     const { run, fhTab } = begun;
     const { sessionId, compilationHash, portfolioId } = run.preview;
-    const res = await bridgeCall(fhTab.id, originOf(run), 'apply-import', { sessionId, compilationHash, portfolioId });
+    const res = await awake(bridgeCall(fhTab.id, originOf(run), 'apply-import', { sessionId, compilationHash, portfolioId }));
     return serial(async () => {
       const now = await readRun(broker.id);
       if (now?.id !== run.id || now.status !== 'preview') return { ok: res.ok, run: now };
