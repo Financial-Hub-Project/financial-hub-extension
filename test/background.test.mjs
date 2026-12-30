@@ -49,12 +49,29 @@ const env = {
   collectRequest: null,
   bridgeResponder: null,
   createFails: false,
+  access: false,
+  scripts: [],
+  injected: [],
 };
 
 // Keep service-worker version checks offline and deterministic (no real network or timer waits).
 globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });
 
+/** A tab as the extension sees it: without its address when it has no permission for the site. */
+const seen = (tab) => (env.access || !tab.url.startsWith(`${APP_ORIGIN}/`) ? tab : { ...tab, url: undefined });
+
 globalThis.chrome = {
+  permissions: {
+    contains: async () => env.access,
+    onAdded: { addListener: (listener) => (env.accessGiven = listener) },
+    onRemoved: { addListener: (listener) => (env.accessTaken = listener) },
+  },
+  scripting: {
+    getRegisteredContentScripts: async () => env.scripts,
+    registerContentScripts: async (scripts) => void env.scripts.push(...scripts),
+    unregisterContentScripts: async () => void (env.scripts = []),
+    executeScript: async ({ target }) => void env.injected.push(target.tabId),
+  },
   runtime: {
     id: EXTENSION,
     getManifest: () => ({ version: '0.2.0' }),
@@ -64,14 +81,14 @@ globalThis.chrome = {
   storage: { session: env.session, local: env.local },
   tabs: {
     onUpdated: { addListener: (listener) => (env.tabUpdated = listener) },
-    /** Like Chrome: only the tabs of the asked site, without its port. */
+    /** Like Chrome: only the tabs of the asked site, without its port, and none it may not see. */
     async query({ url }) {
-      return env.fhTabs.filter((tab) => tab.url.startsWith(url.slice(0, -2)));
+      return env.fhTabs.filter((tab) => seen(tab).url?.startsWith([url].flat()[0].slice(0, -2)));
     },
     async get(tabId) {
       const found = env.fhTabs.find((tab) => tab.id === tabId);
       if (!found) throw new Error('No tab with id');
-      return found;
+      return seen(found);
     },
     async update(tabId, props) {
       env.updated.push({ tabId, ...props });
@@ -84,6 +101,7 @@ globalThis.chrome = {
         env.collectRequest = message;
         return env.tabAnswer;
       }
+      if (message.type === 'fh-hello' && !env.injected.includes(tabId)) throw new Error('Receiving end does not exist.');
       if (message.type === 'fh-bridge') return env.bridgeResponder ? env.bridgeResponder(message, tabId) : null;
       return null;
     },
@@ -163,6 +181,9 @@ beforeEach(() => {
   env.fhTabs = [];
   env.bridgeResponder = null;
   env.createFails = false;
+  env.access = false;
+  env.scripts = [];
+  env.injected = [];
 });
 
 test('a read is delivered only once the page confirms it, survives a lost answer and leaves no date behind', async () => {
@@ -458,11 +479,15 @@ test('only the two sites of Financial Hub and localhost are allowed import origi
 
 // Distribution: `http://localhost/*` stays in the published manifest for contributors, and is
 // exactly the developer origin allowed above; no other plain-HTTP origin and no wildcard.
-test('the manifest grants Financial Hub only on its two sites and localhost with zero extra permissions', () => {
+test('the manifest grants only financial-hub.es and localhost, and leaves the app as an optional permission', () => {
   const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
   const fhScript = manifest.content_scripts.find((entry) => entry.js.includes('src/financial-hub.js'));
-  assert.deepEqual(fhScript.matches, [`${DEFAULT_ORIGIN}/*`, `${APP_ORIGIN}/*`, 'http://localhost/*']);
+  assert.deepEqual(fhScript.matches, [`${DEFAULT_ORIGIN}/*`, 'http://localhost/*']);
   assert.deepEqual(manifest.host_permissions, ['https://newapp.myinvestor.es/*', ...fhScript.matches]);
+  // The app is not public yet: Chrome's own pages would name a required permission to everyone.
+  assert.deepEqual(manifest.optional_host_permissions, [`${APP_ORIGIN}/*`]);
+  const { optional_host_permissions: _optional, ...shown } = manifest;
+  assert.equal(JSON.stringify(shown).includes('app.financial-hub'), false);
   assert.equal(fhScript.all_frames, undefined);
   // The import page announces itself once, when it mounts: a script loaded later would miss it.
   assert.equal(fhScript.run_at, 'document_start');
@@ -476,6 +501,7 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
   const script = new vm.Script(readFileSync(new URL('../src/financial-hub.js', import.meta.url), 'utf8'));
   const windowListeners = new Set();
   const posted = [];
+  const later = [];
   let runtimeListener = null;
   const fakeWindow = {
     location: { origin: DEFAULT_ORIGIN },
@@ -486,10 +512,11 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
   script.runInNewContext({
     window: fakeWindow,
     crypto: globalThis.crypto,
-    setTimeout: () => 0,
+    setTimeout: (run, ms) => later.push({ run, ms }),
     clearTimeout: () => {},
     chrome: {
       runtime: {
+        getManifest: () => ({ version: '0.4.0' }),
         onMessage: { addListener: (fn) => (runtimeListener = fn) },
         sendMessage: async () => ({}),
       },
@@ -512,6 +539,7 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
   assert.equal(posted[0].targetOrigin, DEFAULT_ORIGIN);
   assert.equal(posted[0].data.type, 'financial-hub:ext-request');
   assert.equal(posted[0].data.action, 'status');
+  assert.equal(posted[0].data.version, '0.4.0');
   const { requestId } = posted[0].data;
 
   // Foreign origin and mismatched requestId must be ignored.
@@ -523,6 +551,22 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
     fn({ source: fakeWindow, origin: DEFAULT_ORIGIN, data: { type: 'financial-hub:ext-response', requestId, ok: true, data: { signedIn: true, portfolios: [] } } });
   }
   assert.deepEqual(structuredClone(await replyPromise), { ok: true, data: { signedIn: true, portfolios: [] } });
+
+  // The page was still starting and missed it: the question about the session, which writes nothing,
+  // is asked again and given up before the popup looks stuck; an upload is never sent twice.
+  posted.length = later.length = 0;
+  let answer = null;
+  runtimeListener({ type: 'fh-bridge', origin: DEFAULT_ORIGIN, action: 'status', payload: {} }, null, (value) => (answer = value));
+  const [giveUp, ...again] = later;
+  assert.ok(giveUp.ms <= 15_000 && again.length > 0 && again.every(({ ms }) => ms < giveUp.ms));
+  for (const { run } of again) run();
+  assert.equal(new Set(posted.map(({ data }) => data.requestId)).size, 1);
+  assert.equal(posted.length, 1 + again.length);
+  giveUp.run();
+  assert.equal(answer.ok, false);
+  posted.length = later.length = 0;
+  runtimeListener({ type: 'fh-bridge', origin: DEFAULT_ORIGIN, action: 'upload-import', payload: {} }, null, () => {});
+  assert.deepEqual([posted.length, later.length], [1, 1]);
 });
 
 // Two sites, one of them not public yet: a read must never end in the one the user did not start from.
@@ -534,6 +578,7 @@ const announce = (tab, broker = 'myinvestor') =>
 const destination = async () => (await send({ type: 'fh-status', broker: 'myinvestor' }, popup)).origin;
 
 test('a read goes to financial-hub.es unless the user comes from the import page of app.financial-hub.es', async () => {
+  env.access = true;
   const app = appTab();
   env.fhTabs = [app];
   // Having the app open is not starting there, nor is a page that asks for another broker.
@@ -563,6 +608,7 @@ test('a read goes to financial-hub.es unless the user comes from the import page
 });
 
 test('a read started from app.financial-hub.es stays there, whatever is opened meanwhile', async () => {
+  env.access = true;
   const web = { id: 50, url: `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`, active: true, windowId: 1 };
   const app = appTab();
   env.fhTabs = [web, app];
@@ -587,22 +633,27 @@ test('a read started from app.financial-hub.es stays there, whatever is opened m
 });
 
 test('the review and the confirmation of a read started from app.financial-hub.es happen there', async () => {
+  env.access = true;
   const web = { id: 50, url: `${DEFAULT_ORIGIN}/carteras`, active: true, windowId: 1 };
   const other = { id: 51, url: `${APP_ORIGIN}/carteras`, active: true, windowId: 1 };
   const app = appTab();
   env.fhTabs = [web, other, app];
   await announce(app);
   const calls = [];
+  let applied = null;
   env.bridgeResponder = (message, tabId) => {
     calls.push([message.action, message.origin, tabId]);
+    if (message.action === 'apply-import') applied = message.payload;
     if (message.action === 'status') return { ok: true, data: { signedIn: true, portfolios: [] } };
     if (message.action === 'apply-import') return { ok: true, data: { portfolioUrl: '/carteras/pf_1' } };
-    return { ok: true, data: { applyReady: true, blockingCount: 0, sessionId: '7', receiptId: '7', compilationHash: 'h', counts: { create: 1 } } };
+    return { ok: true, data: { applyReady: true, blockingCount: 0, sessionId: '7', compilationHash: 'h', portfolioId: PORTFOLIO_A, portfolioName: 'Cuenta A', counts: { create: 1 } } };
   };
   await deliver('update', PORTFOLIO_A);
   assert.equal((await readState()).status, 'preview');
   const answer = await send({ type: 'confirm-apply', broker: 'myinvestor' }, popup);
   assert.equal(answer.run.status, 'applied');
+  // The confirmation names what the popup showed: Financial Hub refuses anything else.
+  assert.deepEqual(applied, { sessionId: '7', compilationHash: 'h', portfolioId: PORTFOLIO_A });
   assert.deepEqual(calls, ['status', 'upload-import', 'apply-import'].map((action) => [action, APP_ORIGIN, FH_TAB_ID]));
 });
 
@@ -610,12 +661,13 @@ test('the review and the confirmation of a read started from app.financial-hub.e
 function navigate(tab, ...urls) {
   for (const url of urls) {
     tab.url = url;
-    env.tabUpdated(tab.id, { status: 'loading' }, { ...tab });
+    env.tabUpdated(tab.id, { status: 'loading' }, { ...seen(tab) });
   }
-  env.tabUpdated(tab.id, { status: 'complete' }, { ...tab });
+  env.tabUpdated(tab.id, { status: 'complete' }, { ...seen(tab) });
 }
 
 test('the tab the extension opens to connect counts for the site where that same opening ends, and no later one', async () => {
+  env.access = true;
   const open = async (...urls) => {
     env.session.data.clear();
     env.fhTabs = [];
@@ -643,12 +695,85 @@ test('the tab the extension opens to connect counts for the site where that same
   assert.equal(await destination(), DEFAULT_ORIGIN);
 });
 
+test('without its permission the app is never seen, named or used, even with its import page open', async () => {
+  const app = appTab();
+  env.fhTabs = [app];
+  assert.deepEqual(await send({ type: 'fh-status', broker: 'myinvestor' }, popup), { connected: false, origin: DEFAULT_ORIGIN, sentToApp: false });
+  // Not even a popup or a page that names it gets there.
+  env.tabAnswer = { ok: true };
+  const start = { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode: 'new', from: '2026-08-10', to: '2026-11-07', origin: APP_ORIGIN };
+  const { run } = await send(start, popup);
+  assert.equal(run.origin, DEFAULT_ORIGIN);
+  await send({ type: 'collected', runId: run.id, ok: true, bundle: valid }, brokerTab);
+  assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`]);
+  assert.equal(app.url, appImport);
+  assert.deepEqual([env.scripts, env.injected], [[], []]);
+});
+
+test('its permission starts the script in the open page, which is where the user comes from; taking it away stops it', async () => {
+  const settled = () => send({ type: 'status', broker: 'myinvestor' }, popup); // after what is queued
+  const app = appTab();
+  env.fhTabs = [app];
+  env.access = true;
+  env.accessGiven();
+  await settled();
+  assert.deepEqual(env.scripts.map(({ matches, js, runAt }) => [matches, js, runAt]), [[[`${APP_ORIGIN}/*`], ['src/financial-hub.js'], 'document_start']]);
+  assert.deepEqual(env.injected, [app.id]);
+  assert.equal(await destination(), APP_ORIGIN);
+
+  // An update drops registered scripts: they come back, once.
+  env.scripts = [];
+  await env.installed();
+  await env.installed();
+  await settled();
+  assert.equal(env.scripts.length, 1);
+
+  // Taken away while reading: the bundle is kept and nothing goes elsewhere.
+  env.tabAnswer = { ok: true };
+  const { run } = await send(
+    { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode: 'new', from: '2026-08-10', to: '2026-11-07' },
+    popup,
+  );
+  assert.equal(run.origin, APP_ORIGIN);
+  env.access = false;
+  env.accessTaken();
+  await send({ type: 'collected', runId: run.id, ok: true, bundle: valid }, brokerTab);
+  assert.deepEqual(env.scripts, []);
+  const kept = await readState();
+  assert.deepEqual([kept.status, kept.hold, kept.bundle, env.created, env.updated], ['waiting', 'access', valid, [], []]);
+  assert.deepEqual(await send({ type: 'open-delivery', broker: 'myinvestor' }, popup), { ok: false, access: false });
+  assert.deepEqual(env.created, []);
+
+  env.access = true;
+  await send({ type: 'open-delivery', broker: 'myinvestor' }, popup);
+  assert.equal((await collect()).bundle, valid);
+});
+
+test('the popup offers the app only once Financial Hub itself takes there the tab it opened', async () => {
+  const offline = globalThis.fetch;
+  const status = () => send({ type: 'fh-status', broker: 'myinvestor' }, popup);
+  let redirects = false;
+  globalThis.fetch = async (url, init) =>
+    init?.redirect === 'manual' ? { type: redirects ? 'opaqueredirect' : 'basic' } : offline(url, init);
+  // The user went there by hand: the site does not redirect yet.
+  await send({ type: 'open-fh' }, popup);
+  navigate(env.fhTabs[0], `${APP_ORIGIN}/carteras`);
+  assert.equal((await status()).sentToApp, false);
+  redirects = true;
+  assert.equal((await status()).sentToApp, true);
+  env.access = true;
+  env.accessGiven();
+  await status();
+  assert.equal(await destination(), APP_ORIGIN);
+  globalThis.fetch = offline;
+});
+
 // The same site can be open twice, with another person's session or another task: a read belongs to
 // the tab it was started from.
 test('a read is uploaded and confirmed only in its own tab; if it is gone nothing takes its place', async () => {
   const own = { id: 50, url: `${DEFAULT_ORIGIN}/carteras`, active: false, windowId: 1 };
   const other = { id: 51, url: `${DEFAULT_ORIGIN}/carteras/pf_1`, active: true, windowId: 1 };
-  const clean = { applyReady: true, blockingCount: 0, sessionId: '7', receiptId: '7', compilationHash: 'h', reviewUrl: '/carteras/importar?sesion=7' };
+  const clean = { applyReady: true, blockingCount: 0, sessionId: '7', compilationHash: 'h', portfolioId: PORTFOLIO_A, reviewUrl: '/carteras/importar?sesion=7' };
   const calls = [];
   env.bridgeResponder = (message, tabId) => {
     calls.push([message.action, tabId]);
@@ -725,16 +850,20 @@ test('a read is uploaded and confirmed only in its own tab; if it is gone nothin
   assert.equal(run.status, 'preview');
   await send({ type: 'open-run', broker: 'myinvestor', runId: run.id }, popup);
   assert.deepEqual([env.created, env.updated], [[`${DEFAULT_ORIGIN}/carteras/importar?sesion=7`], []]);
+  // A preview can be dropped: until then the popup keeps to its portfolio.
+  assert.equal((await send({ type: 'cancel', broker: 'myinvestor', runId: run.id }, popup)).run.status, 'cancelled');
 });
 
 test('an answer that does not say nothing blocks the import is never confirmed from the popup', async () => {
   env.fhTabs = [{ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: true, windowId: 1 }];
-  const clean = { applyReady: true, blockingCount: 0, sessionId: '7', receiptId: '7', compilationHash: 'h' };
+  const clean = { applyReady: true, blockingCount: 0, sessionId: '7', compilationHash: 'h', portfolioId: PORTFOLIO_A };
   for (const [data, status] of [
     [clean, 'preview'],
     [{ ...clean, blockingCount: undefined }, 'delivered'],
     [{ ...clean, applyReady: 'yes' }, 'delivered'],
     [{ ...clean, compilationHash: { a: 1 } }, 'delivered'],
+    [{ ...clean, portfolioId: PORTFOLIO_B }, 'delivered'], // not the one the user chose
+    [{ ...clean, portfolioId: undefined }, 'delivered'],
     [{ ...clean, sessionId: 7 }, 'waiting'], // no review to open: the import page takes the bundle
   ]) {
     env.session.data.clear();

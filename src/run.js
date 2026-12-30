@@ -5,7 +5,7 @@
 //      │   ├──▶ delivered                 (sync via FH review page)
 //      │   ├──▶ waiting ──▶ delivered     (sync via the import page, once the bundle reached it)
 //      │   ├──▶ ready ──▶ saved           (download: the popup saved the bundle)
-//      │   ├──▶ cancelled                 (user cancelled the read)
+//      │   ├──▶ cancelled                 (user cancelled the read, or discarded it later)
 //      └──────▶ failed                    (with a failure report without values)
 //
 // Only a bundle that passed `validateBundle` is ever kept: in `ready` until the popup saves it, and
@@ -181,11 +181,12 @@ export function settle(current, message, tabId, now) {
 
 /** A synced read that Financial Hub's import page still has to collect: it keeps its bundle.
  * `hold`: why the user has to say where it goes: the tab it was started from is gone (`closed`) or
- * has an import open (`importing`). */
+ * has an import open (`importing`), or the permission of that site was taken away (`access`). */
 export function waiting(run, bundle, now) {
   const site = siteName(run.origin);
   const held = {
     closed: `Lectura terminada, pero la pestaña de ${site} donde empezaste se ha cerrado o ya no está allí. Sigue guardada en el navegador: abre ${site} para entregarla, o descártala.`,
+    access: `Lectura terminada, pero la extensión ya no tiene permiso para ${site}. Sigue guardada en el navegador: abre ${site} y vuelve a permitirlo para entregarla, o descártala.`,
     importing: `Lectura terminada. La pestaña de ${site} donde empezaste tiene una importación abierta y no se toca: abre otra para entregar la lectura, o descártala.`,
   };
   const line =

@@ -9,12 +9,13 @@
 // messages and a validated bundle until Financial Hub or the popup takes it. Nothing about a read
 // outlives the session: Financial Hub knows up to which day each portfolio was imported.
 
+import { canReach, hasAppAccess, startInOpenTabs, syncAppScript } from './access.js';
 import { applyAnswer, statusAnswer, uploadAnswer } from './answers.js';
 import { BROKERS, brokerById, brokerForUrl } from './brokers.js';
 import { importUrl } from './modes.js';
 import { failureReport } from './report.js';
 import {
-  DEFAULT_ORIGIN, FH_ORIGINS, fromImportPage, importOrigin, isImportUrl, localOrigin, originMatchPattern, originUrl, sameOrigin, siteName,
+  APP_ORIGIN, DEFAULT_ORIGIN, FH_ORIGINS, fromImportPage, importOrigin, isImportUrl, localOrigin, originMatchPattern, originUrl, sameOrigin, siteName,
 } from './origins.js';
 import {
   applied, begin, cancelled, delivered, failed, handed, previewed, progressed, saved, settle, signaturePrompt, waiting,
@@ -37,9 +38,9 @@ const getTab = (tabId) => (Number.isInteger(tabId) ? chrome.tabs.get(tabId).catc
 
 /** Remembers the tab the user comes from and its site: the last import page that asked for a read,
  * or the tab this extension opened on Financial Hub (`opened`), whose site is not known until that
- * opening ends (`origin` null). */
-const noteEntry = (tabId, origin, opened = false) =>
-  chrome.storage.session.set({ [ENTRY_KEY]: { tabId, origin, opened } });
+ * opening ends (`origin` null). `hidden`: it ended on a page this extension may not see. */
+const noteEntry = (tabId, origin, { opened = false, hidden = false } = {}) =>
+  chrome.storage.session.set({ [ENTRY_KEY]: { tabId, origin, opened, hidden } });
 const readEntry = async () => (await chrome.storage.session.get(ENTRY_KEY))[ENTRY_KEY] ?? null;
 
 /** Follows the tab this extension opened only until that opening ends: where Financial Hub took it
@@ -48,11 +49,36 @@ async function followOpened(tabId, status, url) {
   const entry = await readEntry();
   if (!entry?.opened || entry.tabId !== tabId) return;
   const site = siteOf(url);
-  if (entry.origin === null) {
+  if (entry.origin === null && !entry.hidden) {
     if (status !== 'complete') return;
-    await (site ? noteEntry(tabId, site, true) : chrome.storage.session.remove(ENTRY_KEY));
+    if (site) await noteEntry(tabId, site, { opened: true });
+    else if (!url) await noteEntry(tabId, null, { opened: true, hidden: true });
+    else await chrome.storage.session.remove(ENTRY_KEY);
   } else if (site !== entry.origin) await chrome.storage.session.remove(ENTRY_KEY);
 }
+
+/** Whether Financial Hub has just taken the user to app.financial-hub.es without this extension having
+ * its permission: the tab it opened ended out of its sight, and financial-hub.es does redirect. Until
+ * the site moves there, nothing leads here. */
+async function sentToApp() {
+  if (!(await readEntry())?.hidden || (await hasAppAccess())) return false;
+  const answer = await fetch(`${DEFAULT_ORIGIN}/carteras`, { redirect: 'manual', credentials: 'omit', cache: 'no-store' }).catch(() => null);
+  return answer?.type === 'opaqueredirect';
+}
+
+/** The permission of app.financial-hub.es was given or taken away, from the popup or from Chrome's own
+ * pages. When given, the user comes from the tab where they were going to import. */
+async function followAccess() {
+  if (!(await syncAppScript())) return;
+  const tabs = await startInOpenTabs();
+  const entry = await readEntry();
+  const importing = tabs.find((tab) => tab.active && isImportUrl(tab.url, APP_ORIGIN) && isBrokerImport(tab.url));
+  const opened = tabs.find((tab) => entry?.hidden && tab.id === entry.tabId);
+  if (opened) await noteEntry(opened.id, APP_ORIGIN, { opened: true });
+  else if (importing) await noteEntry(importing.id, APP_ORIGIN);
+}
+const isBrokerImport = (url) =>
+  BROKERS.some((broker) => broker.importBroker === new URL(url).searchParams.get('broker'));
 
 /** The tab the user comes from, while it is still there: on that site's import page or, if this
  * extension opened it, on the site where that opening ended. */
@@ -71,7 +97,8 @@ async function chosenOrigin() {
 }
 
 /** The site the popup is showing, or the one that applies now when it names none of ours. */
-const shownOrigin = async (origin) => (FH_ORIGINS.includes(origin) ? origin : chosenOrigin());
+const shownOrigin = async (origin) =>
+  FH_ORIGINS.includes(origin) && (await canReach(origin)) ? origin : chosenOrigin();
 
 /** The site a read was started for: every later step of it stays there. */
 const originOf = (run) => importOrigin(run.origin);
@@ -225,6 +252,7 @@ async function deliverByPage(run, pending) {
     }
     return;
   }
+  if (!(await canReach(origin))) return hold('access');
   const start = await tabOfRead(run);
   if (!start) return hold('closed');
   // An open import may hold files the user chose: loading it again would drop them.
@@ -244,6 +272,7 @@ async function readOfPage(sender, matches) {
     const run = await readRun(broker.id);
     if (run?.status !== 'waiting' || !matches(run, broker)) continue;
     const origin = originOf(run);
+    if (!(await canReach(origin))) return null;
     return fromImportPage(sender, origin) && run.deliveryTabId === sender.tab.id && sameDestination(sender.url, origin, run) ? { run, broker } : null;
   }
   return null;
@@ -319,7 +348,7 @@ const handlers = {
     const origin = await chosenOrigin();
     const broker = brokerById(message.broker)?.importBroker ?? 'myinvestor';
     const fhTab = await findFhTab(origin);
-    if (!fhTab) return { connected: false, origin };
+    if (!fhTab) return { connected: false, origin, sentToApp: await sentToApp() };
     const res = await bridgeCall(fhTab.id, origin, 'status', { broker });
     if (!res.ok) return { connected: false, origin, fhTabId: fhTab.id, tabOpen: true };
     return { connected: true, origin, fhTabId: fhTab.id, ...statusAnswer(res.data) };
@@ -333,7 +362,7 @@ const handlers = {
     const open = await findFhTab(origin);
     const url = originUrl(origin, '/carteras');
     if (open) await focusTab(open);
-    else await noteEntry((await chrome.tabs.create({ url })).id, null, true);
+    else await noteEntry((await chrome.tabs.create({ url })).id, null, { opened: true });
     return { ok: true, url };
   },
 
@@ -342,6 +371,7 @@ const handlers = {
     const broker = brokerById(message.broker);
     const run = !sender.tab && broker ? await readRun(broker.id) : null;
     if (!run || run.id !== message.runId) return { ok: false };
+    if (!(await canReach(originOf(run)))) return { ok: false, access: false };
     const path = run.status === 'applied' ? run.portfolioUrl : (run.reviewUrl ?? '/carteras/importar');
     const url = originUrl(originOf(run), path);
     await showForRead(run, url);
@@ -355,6 +385,7 @@ const handlers = {
     const run = !sender.tab && broker ? await readRun(broker.id) : null;
     if (run?.status !== 'waiting' && run?.status !== 'delivered') return { ok: false };
     const origin = originOf(run);
+    if (!(await canReach(origin))) return { ok: false, access: false };
     if (run.status === 'waiting') {
       await openImportPage(origin, run);
       return { ok: true };
@@ -424,14 +455,14 @@ const handlers = {
   },
 
   /** From the popup: cancels the read in progress in the broker's tab and clears FIRMA badge, or
-   * discards one Financial Hub has not collected. Any other read, or one that moved on since the
+   * discards one Financial Hub has not collected or the user has not confirmed. Any other read, or one that moved on since the
    * popup showed it, stays as it is. */
   async cancel(message, sender) {
     const broker = brokerById(message.broker);
     if (sender.tab || !broker) return { ok: false };
     const run = await readRun(broker.id);
     if (!run) return { ok: true, run: null };
-    if (run.id !== message.runId || !['running', 'waiting'].includes(run.status)) return { ok: true, run };
+    if (run.id !== message.runId || !['running', 'waiting', 'preview'].includes(run.status)) return { ok: true, run };
     if (run.status === 'running') {
       await chrome.tabs.sendMessage(run.tabId, { type: 'collect-cancel', runId: run.id }).catch(() => {});
     }
@@ -456,12 +487,12 @@ const handlers = {
         error: `La pestaña de ${siteName(origin)} donde empezaste se ha cerrado o ya no está allí. Pulsa «Revisar» para confirmar la importación allí.`,
       };
     }
-    const { sessionId, receiptId, compilationHash, portfolioId } = run.preview;
-    const res = await bridgeCall(fhTab.id, origin, 'apply-import', { sessionId, receiptId, compilationHash });
+    const { sessionId, compilationHash, portfolioId } = run.preview;
+    const res = await bridgeCall(fhTab.id, origin, 'apply-import', { sessionId, compilationHash, portfolioId });
     if (!res.ok) {
       return { ok: false, error: res.error || 'No se pudo aplicar la importación en Financial Hub.' };
     }
-    const portfolioUrl = applyAnswer(res.data).portfolioUrl ?? (portfolioId ? `/carteras/${portfolioId}` : '/carteras');
+    const portfolioUrl = applyAnswer(res.data).portfolioUrl ?? `/carteras/${portfolioId}`;
     const next = applied(run, { portfolioUrl }, Date.now());
     await writeRun(next);
     return { ok: true, run: next };
@@ -536,17 +567,19 @@ const handlers = {
             blockingCount === 0 &&
             !data.needsAmendConfirm &&
             run.mode === 'update' &&
-            Boolean(data.receiptId && data.compilationHash);
+            // What the popup shows and what it confirms has to be the portfolio the user chose.
+            data.portfolioId === run.portfolioId &&
+            Boolean(data.compilationHash);
 
           if (canApplyInline) {
             const preview = {
               sessionId: data.sessionId,
-              receiptId: data.receiptId,
               compilationHash: data.compilationHash,
               counts: data.counts,
               warningCount,
               reviewUrl,
-              portfolioId: data.portfolioId ?? run.portfolioId ?? null,
+              portfolioId: data.portfolioId,
+              portfolioName: data.portfolioName,
             };
             await writeRun(previewed(result.run, preview, Date.now()));
             return { ok: true };
@@ -597,7 +630,14 @@ const handlers = {
 };
 
 // Versions up to 0.2.1 kept the day of each broker's last read; nothing uses it any more.
-chrome.runtime.onInstalled.addListener(() => chrome.storage.local.remove(BROKERS.map(({ id }) => `lastTo:${id}`)));
+chrome.runtime.onInstalled.addListener(() => {
+  void serial(syncAppScript).catch(() => {});
+  return chrome.storage.local.remove(BROKERS.map(({ id }) => `lastTo:${id}`));
+});
+
+// The popup may close when Chrome asks for the permission: what follows is done here.
+chrome.permissions.onAdded.addListener(() => void serial(followAccess).catch(() => {}));
+chrome.permissions.onRemoved.addListener(() => void serial(followAccess).catch(() => {}));
 
 // Exploring a broker's web records in the page until it reloads: the tab's REC badge goes with it.
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {

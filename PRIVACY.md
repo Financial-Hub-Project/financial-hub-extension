@@ -14,8 +14,9 @@ que estás y solo con la sesión que esa página ya tiene:
 
 ## Envía
 
-- Solo a Financial Hub: a `https://financial-hub.es` o, si empezaste la sincronización desde su
-  página de importación, a `https://app.financial-hub.es`. Una lectura se entrega y se confirma en
+- Solo a Financial Hub: a `https://financial-hub.es` o, si le das permiso y empezaste la
+  sincronización desde su página de importación, a `https://app.financial-hub.es`. Ese permiso se
+  pide una vez, cuando lo pulsas estando en esa página, y se quita en `chrome://extensions`. Una lectura se entrega y se confirma en
   la pestaña desde la que se empezó. Si la has cerrado, en cualquier momento, ninguna otra la recibe
   hasta que lo decidas tú.
 - El paquete llega a la página de importación de Financial Hub a través del navegador: se guarda
@@ -60,7 +61,8 @@ que estás y solo con la sesión que esa página ya tiene:
   la pestaña del bróker y solo contra la API del propio bróker, como hace su web.
 - Nunca envía más de lo que Financial Hub necesita: ni números de cuenta, ni DNI, ni dirección.
 - Nunca se ejecuta por su cuenta en páginas distintas de las webs de los brókers soportados y las
-  de Financial Hub (`financial-hub.es` y `app.financial-hub.es`; ver `manifest.json`); en cualquier otra web solo actúa
+  de Financial Hub (`financial-hub.es` y, solo si le das permiso, `app.financial-hub.es`; ver
+  `manifest.json`); en cualquier otra web solo actúa
   **Explorar**, y solo en la pestaña actual cuando lo pulsas.
 - El manifiesto de este repositorio incluye también `http://localhost/*`, para quien desarrolla la
   extensión contra un Financial Hub en su propio ordenador. Ahí solo entrega si esa persona lo

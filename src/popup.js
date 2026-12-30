@@ -3,10 +3,11 @@
 // cancel support, confirms clean imports inline without leaving the broker tab, and offers a
 // guided Explore checklist for contributing new products or brokers without personal data.
 
+import { APP_ACCESS, hasAppAccess } from './access.js';
 import { BROKERS, brokerForUrl } from './brokers.js';
 import { matchExploreChecklist, MYINVESTOR_EXPLORE_CHECKLIST, readRecording, startRecording } from './explorer.js';
 import { DEFAULT_NEW_FROM, OVERLAP_DAYS, rangeFor, showDay, todayOf } from './modes.js';
-import { siteName } from './origins.js';
+import { APP_ORIGIN, sameOrigin, siteName } from './origins.js';
 import { apiMap, failureReport } from './report.js';
 import { signaturePrompt } from './run.js';
 
@@ -84,6 +85,10 @@ function renderFhHeader() {
     $('fh-status-text').textContent = `Inicia sesión en ${site} para actualizar en 1 clic`;
     $('open-fh').textContent = `Ir a ${site}`;
     $('open-fh').hidden = false;
+  } else if (fhState.tabOpen) {
+    $('fh-status-text').textContent = `La página de ${site} no responde. Recárgala y vuelve a abrir esta ventana.`;
+    $('open-fh').textContent = `Ir a ${site}`;
+    $('open-fh').hidden = false;
   } else {
     $('fh-status-text').textContent = `Abre ${site} para actualizar en 1 clic`;
     $('open-fh').textContent = `Abrir ${site}`;
@@ -105,6 +110,26 @@ function populatePortfolios() {
   }
   if (previous && list.some((item) => String(item.id) === previous)) select.value = previous;
   else if (list.length) select.value = String(list[0].id);
+  holdPortfolio(shown);
+}
+
+/** While a preview waits to be confirmed, the selector shows its portfolio and no other: what is on
+ * screen is what the button writes to. Another one can be chosen once it is confirmed or discarded. */
+function holdPortfolio(run) {
+  const select = $('portfolio');
+  const held = run?.status === 'preview' ? run.preview : null;
+  select.disabled = Boolean(held);
+  $('tab-new').disabled = Boolean(held);
+  if (!held) return;
+  const id = String(held.portfolioId);
+  if (![...select.options].some((option) => option.value === id)) {
+    const option = document.createElement('option');
+    option.value = id;
+    option.textContent = held.portfolioName ?? `Cartera ${id}`;
+    select.append(option);
+  }
+  select.value = id;
+  if (currentMode === 'new') setMode('update');
 }
 
 function currentRange() {
@@ -237,7 +262,12 @@ function setReading(busy) {
 }
 
 function render(run) {
+  const held = shown?.status === 'preview';
   shown = run;
+  if (broker && (held || run?.status === 'preview')) {
+    holdPortfolio(run);
+    refresh();
+  }
   const running = run?.status === 'running';
   setReading(running);
   $('run').hidden = !run;
@@ -290,7 +320,9 @@ function render(run) {
     chip(`+${added} ${added === 1 ? 'nuevo' : 'nuevos'}`, 'ok');
     chip(`${existing} ya importados`, 'neutral');
     if (warnings > 0) chip(`${warnings} ${warnings === 1 ? 'aviso' : 'avisos'}`, 'warn');
-    $('preview-site').textContent = run.origin ? `Se confirma en ${new URL(run.origin).host}.` : '';
+    const { portfolioId, portfolioName } = run.preview;
+    $('preview-site').textContent =
+      `Se añade a «${portfolioName ?? `Cartera ${portfolioId}`}», en ${new URL(run.origin).host}.`;
     $('confirm-apply').disabled = false;
     $('confirm-apply').textContent = 'Confirmar y actualizar cartera';
   }
@@ -362,6 +394,40 @@ fhState = fhRes ?? { connected: false, signedIn: false, portfolios: [] };
 fhState.portfolios = Array.isArray(fhState.portfolios) ? fhState.portfolios : [];
 renderFhHeader();
 
+// app.financial-hub.es only appears here to someone already on it, or taken there by Financial Hub.
+// Chrome asks for the permission once, on this click; if it closes this window, the service worker
+// goes on (`permissions.onAdded`).
+const onApp = sameOrigin(tab?.url, APP_ORIGIN);
+const allowApp = () => chrome.permissions.request(APP_ACCESS).catch(() => false);
+const REFUSED = 'Sin ese permiso no se puede entregar en app.financial-hub.es. Puedes importar en financial-hub.es: la cartera es la misma.';
+
+async function renderAppAccess() {
+  const access = (onApp || fhState.sentToApp) && (await hasAppAccess());
+  $('app-access').hidden = !onApp && !fhState.sentToApp;
+  $('allow-app').hidden = access;
+  $('app-access-text').textContent = access
+    ? 'La extensión puede entregar aquí. Elige MyInvestor en «Importar de un bróker», abre MyInvestor y pulsa la extensión allí.'
+    : onApp
+      ? 'Permite que la extensión entregue aquí tu cuenta de MyInvestor. Chrome te lo pregunta una vez.'
+      : 'Financial Hub te ha llevado a app.financial-hub.es. Permite que la extensión entregue allí tu cuenta: Chrome te lo pregunta una vez.';
+}
+await renderAppAccess();
+if (onApp) $('fh-bar').hidden = $('intro').hidden = true;
+
+$('allow-app').addEventListener('click', async () => {
+  const given = await allowApp();
+  notice(given ? null : REFUSED, 'warn');
+  await renderAppAccess();
+  if (given && !onApp) notice('Permiso dado. Vuelve a abrir esta ventana para conectar.', 'ok');
+});
+
+/** Sends a message about a read of app.financial-hub.es only with its permission, asked again on this
+ * click if it was taken away. */
+async function sendAbout(run, message) {
+  if (run?.origin === APP_ORIGIN && !(await allowApp())) return notice(REFUSED, 'warn');
+  await chrome.runtime.sendMessage(message).catch(() => {});
+}
+
 $('version-update').addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'open-update', url: versionState.downloadUrl }).catch(() => {});
 });
@@ -422,6 +488,7 @@ async function cancelShown() {
 }
 $('cancel').addEventListener('click', cancelShown);
 $('discard').addEventListener('click', cancelShown);
+$('discard-preview').addEventListener('click', cancelShown);
 
 $('confirm-apply').addEventListener('click', async () => {
   if (!shown || shown.status !== 'preview') return;
@@ -441,18 +508,18 @@ $('confirm-apply').addEventListener('click', async () => {
 });
 
 $('review-link').addEventListener('click', () => {
-  chrome.runtime.sendMessage({ type: 'open-run', broker: shown?.broker, runId: shown?.id }).catch(() => {});
+  sendAbout(shown, { type: 'open-run', broker: shown?.broker, runId: shown?.id });
 });
 
 $('open-portfolio').addEventListener('click', () => {
-  chrome.runtime.sendMessage({ type: 'open-run', broker: shown?.broker, runId: shown?.id }).catch(() => {});
+  sendAbout(shown, { type: 'open-run', broker: shown?.broker, runId: shown?.id });
 });
 
 $('open-delivered').addEventListener('click', () => {
   const message = shown?.reviewUrl
     ? { type: 'open-run', broker: shown.broker, runId: shown.id }
     : { type: 'open-delivery', broker: shown?.broker };
-  chrome.runtime.sendMessage(message).catch(() => {});
+  sendAbout(shown, message);
 });
 
 $('save').addEventListener('click', () => shown?.status === 'ready' && saveBundle(shown));

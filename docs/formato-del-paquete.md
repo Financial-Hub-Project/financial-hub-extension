@@ -21,6 +21,12 @@ como las marcas de tiempo ISO del bróker). Ninguna clave, en ningún nivel, pue
 Hay dos sitios de Financial Hub, con la misma cuenta y las mismas carteras. Los dos reciben el mismo
 paquete con los mismos mensajes; solo cambia el origen.
 
+`https://app.financial-hub.es` es un permiso opcional (`src/access.js`). Sin él la extensión ni ve sus
+pestañas, y todo va a `https://financial-hub.es`. Se pide con el botón del popup, que solo aparece
+estando en ese sitio o cuando Financial Hub redirige a él la pestaña que abrió la extensión. Al
+concederlo se registra allí el mismo script y se arranca en las pestañas ya abiertas. Si se retira a
+media lectura, el paquete se queda guardado hasta que se vuelva a permitir o se descarte.
+
 | Se empezó… | Va a |
 | --- | --- |
 | Desde la página de importación de `https://app.financial-hub.es`, que sigue abierta | `https://app.financial-hub.es` |
@@ -49,10 +55,14 @@ Mensajes con la página, siempre de la ventana a sí misma y en su propio origen
 | `financial-hub:import-ready` | página → extensión | La importación de ese `broker` está abierta y puede recibir un paquete |
 | `financial-hub:extension-here` | extensión → página | Respuesta a lo anterior: la extensión está y funciona, con su `version` (desde la 0.4.0) |
 | `financial-hub:myinvestor-api-bundle` | extensión → página | El paquete, como texto JSON, y el `runId` de su lectura |
-| `financial-hub:ext-request` y `ext-response` | extensión ↔ página | Con la sesión del usuario: `status`, `upload-import` y `apply-import` |
+| `financial-hub:ext-request` y `ext-response` | extensión ↔ página | Con la sesión del usuario: `status`, `upload-import` y `apply-import`. Lleva la `version` de la extensión (desde la 0.4.0): sin ella, la página no sube ni confirma |
 
 Una página de `app.financial-hub.es` que no recibe `extension-here` no tiene extensión, o tiene una
-anterior a la 0.4.0, que solo entrega en `financial-hub.es`.
+anterior a la 0.4.0, que solo entrega en `financial-hub.es`, o aún no le ha dado permiso.
+
+Confirmar desde el popup (`apply-import`) dice qué se confirma: la revisión (`sessionId`), la cartera
+(`portfolioId`) y la vista previa que se enseñó (`compilationHash`). Si algo no coincide, no se
+importa nada y hay que revisarlo en la página.
 
 ## MyInvestor (`financial-hub/myinvestor-api`, version 2)
 

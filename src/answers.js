@@ -24,9 +24,9 @@ export function uploadAnswer(data) {
   if (!sessionId) return null;
   return {
     sessionId,
-    receiptId: text(answer.receiptId),
     compilationHash: text(answer.compilationHash),
     portfolioId: text(answer.portfolioId),
+    portfolioName: text(answer.portfolioName),
     reviewUrl: text(answer.reviewUrl, 2000) ?? `/carteras/importar?sesion=${encodeURIComponent(sessionId)}`,
     applyReady: answer.applyReady === true,
     needsAmendConfirm: Boolean(answer.needsAmendConfirm),

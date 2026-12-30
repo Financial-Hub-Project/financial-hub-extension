@@ -77,6 +77,7 @@ Financial Hub.
 - `src/brokers/<id>/hook.js` (opcional): un script en el mundo de la propia página, para valores que
   la web solo guarda en memoria (MyInvestor: la cabecera con el id del dispositivo). Mantenlo
   mínimo y no leas nunca secretos.
+- `src/access.js`: el permiso opcional de `app.financial-hub.es` y el script que se registra con él.
 - `src/origins.js`: los sitios que pueden recibir una lectura, escritos enteros y sin comodines.
 - `src/answers.js`: lo que contesta una página de Financial Hub, leído campo a campo.
 - `src/validate.js`: las comprobaciones del paquete (sobre común, forma de cada bróker, sin

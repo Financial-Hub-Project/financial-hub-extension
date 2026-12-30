@@ -3,7 +3,8 @@
 // started from app.financial-hub.es (background.js). The `origin` setting in local storage only
 // chooses a local server; anything else is ignored, so a bad or tampered setting can never send
 // account data to another site. The allowed origins match the `host_permissions` and the import
-// content script of manifest.json (`http://localhost/*` covers every port).
+// content script of manifest.json (`http://localhost/*` covers every port), except the app's, which is
+// an optional permission (access.js).
 
 export const DEFAULT_ORIGIN = 'https://financial-hub.es';
 export const APP_ORIGIN = 'https://app.financial-hub.es';
