@@ -1,8 +1,6 @@
 name: CI
 
 on:
-  # Sin paths-ignore en PR: un PR solo de docs debe emitir igualmente el check `checks`
-  # (lo exige guarded-merge); el paso Classify scope decide qué ejecutar.
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -12,14 +10,13 @@ permissions:
   contents: read
 
 concurrency:
-  # Carriles separados para borrador y listo: un evento Draft tardío nunca cancela un run Ready.
-  group: extension-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft || false }}
+  group: extension-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   checks:
-    # Public repository: GitHub's own runners are free and have no monthly cap here. The full
-    # checks drive the manifest popup in the runner's Chrome.
+    # Repo público: runners de GitHub gratuitos; solo corre en PR listos o ejecución manual.
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -31,23 +28,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # El merge commit del PR y su primer padre (la base) bastan para el diff HEAD^1..HEAD.
           fetch-depth: 2
       - name: Classify scope
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # Fail-closed: cualquier evento que no sea PR, o un diff que falle, cuenta como código y workflows.
-          code_changed=true
-          workflows_changed=true
-          if [ "$EVENT_NAME" = "pull_request" ] \
-            && changed=$(git diff --no-renames --name-only HEAD^1..HEAD) \
-            && [ -n "$changed" ]; then
-            code_changed=false
-            workflows_changed=false
+          code_changed=true; workflows_changed=true
+          if [ "$EVENT_NAME" = pull_request ] && changed=$(git diff --no-renames --name-only HEAD^1..HEAD) && [ -n "$changed" ]; then
+            code_changed=false; workflows_changed=false
             while IFS= read -r file; do
-              [ -z "$file" ] && continue
+              [ -n "$file" ] || continue
               case "$file" in
                 .github/workflows/*) workflows_changed=true ;;
                 .github/*) code_changed=true ;;
@@ -56,55 +47,45 @@ jobs:
               esac
             done <<< "$changed"
           fi
-          {
-            echo "code_changed=$code_changed"
-            echo "workflows_changed=$workflows_changed"
-          } | tee -a "$GITHUB_OUTPUT"
+          printf 'code_changed=%s\nworkflows_changed=%s\n' "$code_changed" "$workflows_changed" | tee -a "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        if: github.event.pull_request.draft != true
         with:
           bun-version-file: package.json
-      # Repo público: no puede consumir Financial-Hub-Project/.github (privado), así que fija binarios
-      # por versión y SHA-256 (sin acciones de terceros ni token, seguro en forks). Se omite en
-      # `ready_for_review` porque el HEAD SHA ya pasó higiene en borrador.
-      # y cacheados en ~/.local/share/fh-pr-hygiene-bin para evitar descargas en cada run.
       - name: Cache hygiene binaries
-        if: github.event.action != 'ready_for_review'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/fh-pr-hygiene-bin
           key: fh-pr-hygiene-bin-${{ runner.os }}-${{ runner.arch }}-gitleaks-${{ env.GITLEAKS_VERSION }}-actionlint-${{ env.ACTIONLINT_VERSION }}
-      - name: Secrets in the diff (gitleaks)
-        if: github.event.action != 'ready_for_review'
+      - name: Hygiene (gitleaks & actionlint)
+        env:
+          WORKFLOWS_CHANGED: ${{ steps.scope.outputs.workflows_changed }}
         run: |
-          bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"
-          mkdir -p "$bin_dir"
+          set -euo pipefail
+          bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"; mkdir -p "$bin_dir"
           if [ ! -x "$bin_dir/gitleaks" ]; then
-            archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
-            echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
-            tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+            a="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$a" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$a"
+            echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$a" | sha256sum -c --quiet
+            tar -xzf "$RUNNER_TEMP/$a" -C "$RUNNER_TEMP" gitleaks
             install -m 0755 "$RUNNER_TEMP/gitleaks" "$bin_dir/gitleaks"
           fi
-          # Escanea únicamente las líneas añadidas de HEAD^1..HEAD: retirar un secreto nunca bloquea el PR.
           "$bin_dir/gitleaks" git --no-banner --redact --log-opts="-m --first-parent HEAD^1..HEAD" .
-      - name: Workflow lint (actionlint)
-        if: github.event.action != 'ready_for_review' && steps.scope.outputs.workflows_changed == 'true'
-        run: |
-          bin_dir="$HOME/.local/share/fh-pr-hygiene-bin"
-          mkdir -p "$bin_dir"
-          if [ ! -x "$bin_dir/actionlint" ]; then
-            archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
-            echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum -c --quiet
-            tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
-            install -m 0755 "$RUNNER_TEMP/actionlint" "$bin_dir/actionlint"
+          if [ "$WORKFLOWS_CHANGED" = true ]; then
+            if [ ! -x "$bin_dir/actionlint" ]; then
+              a="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+              curl -fsSL --retry 3 -o "$RUNNER_TEMP/$a" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$a"
+              echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$a" | sha256sum -c --quiet
+              tar -xzf "$RUNNER_TEMP/$a" -C "$RUNNER_TEMP" actionlint
+              install -m 0755 "$RUNNER_TEMP/actionlint" "$bin_dir/actionlint"
+            fi
+            "$bin_dir/actionlint" -color
           fi
-          "$bin_dir/actionlint" -color
       - name: Check, test and scan
-        if: steps.scope.outputs.code_changed == 'true' && github.event.pull_request.draft != true
-        run: bun run check && bun test && bun run scan
-      # scan recorre todos los ficheros versionados (docs incluidos), así que también corre en PR solo de docs.
-      - name: No personal data in the repository (docs-only)
-        if: steps.scope.outputs.code_changed != 'true' && github.event.pull_request.draft != true
-        run: bun run scan
+        env:
+          CODE_CHANGED: ${{ steps.scope.outputs.code_changed }}
+        run: |
+          if [ "$CODE_CHANGED" = true ]; then
+            bun run check && bun test && bun run scan
+          else
+            bun run scan
+          fi
