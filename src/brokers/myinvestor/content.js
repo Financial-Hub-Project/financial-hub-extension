@@ -93,13 +93,17 @@ function headers(extra = {}) {
   return set;
 }
 
-/** A path fit for an error message (it ends up in public failure reports): ids become `{id}`. */
-const endpoint = (path) =>
-  path
-    .split('?')[0]
-    .split('/')
-    .map((part) => (part.length >= 6 && /\d/.test(part) ? '{id}' : part))
-    .join('/');
+/** How each path asked for may be named in an error, which ends up in public failure reports. */
+const shownPaths = new Map();
+
+/** A path of MyInvestor's API: what is written in it is the API's, and every value put into it is the
+ * user's, whatever it looks like (an account can be called `api`), so it is only named as `{id}`. */
+function route(parts, ...values) {
+  const path = String.raw({ raw: parts }, ...values);
+  shownPaths.set(path.split('?')[0], parts.join('{id}').split('?')[0]);
+  return path;
+}
+const endpoint = (path) => shownPaths.get(path.split('?')[0]) ?? '{ruta}';
 
 async function call(path, init = {}, runSignal = null) {
   checkCancelled(runSignal);
@@ -293,7 +297,7 @@ function normalizePositions(data, capturedAt) {
  * long range asks for one signature per cash account. Returns the response with its body.
  */
 async function flows(accountUuid, from, to, log, { index, total, signal }) {
-  const path = `/account/api/v3/account/${accountUuid}/flows?dateFrom=${from}&dateTo=${to}`;
+  const path = route`/account/api/v3/account/${accountUuid}/flows?dateFrom=${from}&dateTo=${to}`;
   const first = await call(path, {}, signal);
   if (first.status === 200) return first;
   if (first.status !== 202 || !first.data?.signatureRequestId)
@@ -301,7 +305,7 @@ async function flows(accountUuid, from, to, log, { index, total, signal }) {
   const id = first.data.signatureRequestId;
   if (!document.documentElement.dataset.fhDevice)
     throw new Error('Navega un momento por MyInvestor y vuelve a intentarlo (falta el dispositivo).');
-  const sent = await call(`/signature/api/v3/signature/${id}?method=INAPP`, { method: 'POST' }, signal);
+  const sent = await call(route`/signature/api/v3/signature/${id}?method=INAPP`, { method: 'POST' }, signal);
   if (sent.status !== 200) throw new Error('MyInvestor no pudo enviar la firma al móvil');
   // MyInvestor does not always notify the phone: the service worker tells the user to open the app.
   const suffix = total > 1 ? ` (cuenta ${index}/${total})` : '';
@@ -309,7 +313,7 @@ async function flows(accountUuid, from, to, log, { index, total, signal }) {
   const deadline = Date.now() + SIGNATURE_TIMEOUT_MS;
   for (;;) {
     await sleep(SIGNATURE_POLL_MS, signal);
-    const state = await call(`/signature/api/v3/signature?signatureRequestId=${id}`, {}, signal);
+    const state = await call(route`/signature/api/v3/signature?signatureRequestId=${id}`, {}, signal);
     const status = state.data?.status;
     if (status === 'COMPLETE') {
       log(`Firma aprobada: leyendo los movimientos${suffix}…`, { phase: 'cash', current: index, total });
@@ -352,9 +356,9 @@ function findTargetAccount(cashAccount, cashKind, secEntries) {
 const orderReference = (order) => order.reference;
 const orderId = (order) => order.id;
 const fundOrdersOf = (account, signal) => (start, end) =>
-  list(`/cperf-server/api/v3/securities-accounts/${account.accountId}/orders?dateFrom=${start}&dateTo=${end}`, orderReference, signal);
+  list(route`/cperf-server/api/v3/securities-accounts/${account.accountId}/orders?dateFrom=${start}&dateTo=${end}`, orderReference, signal);
 const stockOrdersOf = (account, signal) => (start, end) =>
-  list(`/broker/v2/stock-orders?stockAccountId=${account.accountId}&type=ALL&dateFrom=${start}&dateTo=${end}`, orderId, signal);
+  list(route`/broker/v2/stock-orders?stockAccountId=${account.accountId}&type=ALL&dateFrom=${start}&dateTo=${end}`, orderId, signal);
 
 /** Fails fast, before the long part, when the cash movements will need a signature and the device
  * header was not captured yet. */
@@ -411,8 +415,8 @@ async function collect({ from: asked, to, history }, log, signal) {
   checkDevice(from, to);
 
   log('Leyendo cuentas…', { phase: 'accounts' });
-  const securities = await list('/cperf-server/api/v2/securities-accounts/self-basic', undefined, signal);
-  const cashAccounts = await list('/cperf-server/api/v2/cash-accounts/self', undefined, signal);
+  const securities = await list(route`/cperf-server/api/v2/securities-accounts/self-basic`, undefined, signal);
+  const cashAccounts = await list(route`/cperf-server/api/v2/cash-accounts/self`, undefined, signal);
   checkAccounts(securities, cashAccounts);
 
   // The portfolio never imported these kinds of order: if the account has older ones, the range
@@ -468,7 +472,7 @@ async function collect({ from: asked, to, history }, log, signal) {
       const order = funds[i];
       const detail =
         order.status === 'COMPLETE'
-          ? await get(`/cperf-server/api/v2/securities-accounts/${account.accountId}/orders/${order.reference}`, signal)
+          ? await get(route`/cperf-server/api/v2/securities-accounts/${account.accountId}/orders/${order.reference}`, signal)
           : null;
       const executions = detail && requireList(detail.relatedOperations);
       if (executions && !executions.length)
@@ -500,7 +504,7 @@ async function collect({ from: asked, to, history }, log, signal) {
         });
       }
       const order = stocks[i];
-      const detail = order.status === 'COMPLETE' ? await get(`/broker/v2/stock-orders/${order.id}`, signal) : null;
+      const detail = order.status === 'COMPLETE' ? await get(route`/broker/v2/stock-orders/${order.id}`, signal) : null;
       stockOrders.push({ ...pick(order, STOCK_FIELDS), detail: pick(detail, STOCK_DETAIL_FIELDS) });
     }
 
@@ -516,7 +520,7 @@ async function collect({ from: asked, to, history }, log, signal) {
     };
 
     const posProbe = await probeOptional(async () => {
-      const res = await call(`/cperf-server/api/v2/securities-accounts/${account.accountId}/positions`, { retry: false }, signal);
+      const res = await call(route`/cperf-server/api/v2/securities-accounts/${account.accountId}/positions`, { retry: false }, signal);
       if (res.status !== 200) return null;
       return normalizePositions(res.data, capturedAt);
     }, signal);
@@ -580,7 +584,7 @@ async function collect({ from: asked, to, history }, log, signal) {
   // Non-destructive probes for managed portfolios and pension plans (never fail the read).
   if (!probed.managedPortfolios) {
     const managedProbe = await probeOptional(async () => {
-      const res = await call('/cperf-server/api/v2/managed-portfolios/self', { retry: false }, signal);
+      const res = await call(route`/cperf-server/api/v2/managed-portfolios/self`, { retry: false }, signal);
       if (res.status !== 200 || !Array.isArray(res.data)) return null;
       return res.data;
     }, signal);
@@ -589,7 +593,7 @@ async function collect({ from: asked, to, history }, log, signal) {
 
   const pensionPlans = [];
   const pensionProbe = await probeOptional(async () => {
-    const res = await call('/cperf-server/api/v2/pension-plans/self', { retry: false }, signal);
+    const res = await call(route`/cperf-server/api/v2/pension-plans/self`, { retry: false }, signal);
     if (res.status !== 200 || !Array.isArray(res.data)) return null;
     return res.data;
   }, signal);

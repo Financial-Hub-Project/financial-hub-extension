@@ -16,6 +16,57 @@ Los valores llegan tal como los da el bróker (números como números JSON o cad
 como las marcas de tiempo ISO del bróker). Ninguna clave, en ningún nivel, puede ser una credencial
 (`token`, `authorization`, `password`, `cookie`…), y ningún valor puede parecer un token.
 
+## A qué sitio va una lectura
+
+Hay dos sitios de Financial Hub, con la misma cuenta y las mismas carteras. Los dos reciben el mismo
+paquete con los mismos mensajes; solo cambia el origen.
+
+`https://app.financial-hub.es` es un permiso opcional (`src/access.js`). Sin él la extensión ni ve sus
+pestañas, y todo va a `https://financial-hub.es`. Se pide con el botón del popup, que solo aparece
+estando en ese sitio o cuando Financial Hub redirige a él la pestaña que abrió la extensión. Al
+concederlo se registra allí el mismo script y se arranca en las pestañas ya abiertas. Si se retira a
+media lectura, el paquete se queda guardado hasta que se vuelva a permitir o se descarte.
+
+| Se empezó… | Va a |
+| --- | --- |
+| Desde la página de importación de `https://app.financial-hub.es`, que sigue abierta | `https://app.financial-hub.es` |
+| Desde la pestaña que abrió el botón del popup, si esa misma apertura acabó allí | `https://app.financial-hub.es` |
+| De cualquier otra manera | `https://financial-hub.es` |
+
+Si hay páginas de importación de los dos, cuenta la última que se abrió. El sitio se fija al empezar
+la lectura (`origin`) y no cambia, y con él la pestaña desde la que se empezó: subir el paquete y
+confirmar ocurren solo en ella.
+
+Si la subida directa no se puede hacer o falla, la extensión vuelve a mirar esa pestaña:
+
+- Si sigue ahí, carga en ella la página de importación, que recoge el paquete.
+- Si se ha cerrado, ya no está en ese sitio o tiene una importación abierta (podría tener ficheros
+  elegidos), el paquete se queda guardado y no se abre nada. El icono avisa (`ABRE`) y el usuario
+  elige en el popup entre abrir una página nueva de ese sitio o descartar la lectura.
+- Si al empezar no había ninguna pestaña de ese sitio, abre una nueva.
+
+La revisión de un paquete ya subido se abre en esa pestaña o, si tiene una importación abierta, en
+otra.
+
+Mensajes con la página, siempre de la ventana a sí misma y en su propio origen:
+
+| Mensaje | De → a | Qué es |
+| --- | --- | --- |
+| `financial-hub:import-ready` | página → extensión | La importación de ese `broker` está abierta y puede recibir un paquete |
+| `financial-hub:extension-here` | extensión → página | Respuesta a lo anterior: la extensión está y funciona, con su `version` (desde la 0.4.0) |
+| `financial-hub:myinvestor-api-bundle` | extensión → página | El paquete, como texto JSON, y el `runId` de su lectura |
+| `financial-hub:ext-request` y `ext-response` | extensión ↔ página | Con la sesión del usuario: `status`, `upload-import` y `apply-import`. Lleva la `version` de la extensión (desde la 0.4.0): sin ella, la página no sube ni confirma |
+
+Una página de `app.financial-hub.es` que no recibe `extension-here` no tiene extensión, o tiene una
+anterior a la 0.4.0, que solo entrega en `financial-hub.es`, o aún no le ha dado permiso.
+
+Confirmar desde el popup (`apply-import`) dice qué se confirma: la revisión (`sessionId`), la cartera
+(`portfolioId`) y la vista previa que se enseñó (`compilationHash`). Si algo no coincide, no se
+importa nada y hay que revisarlo en la página. Si se pierde la respuesta, la página pregunta
+por la importación hasta que la API ya no puede escribirla (hasta 75 segundos). Si ni así se sabe,
+contesta `OUTCOME_UNKNOWN`: el popup no dice que ha fallado, manda a mirar la cartera y deja confirmar
+otra vez, que no importa dos veces.
+
 ## MyInvestor (`financial-hub/myinvestor-api`, version 2)
 
 Se lee desde `newapp.myinvestor.es` a través de `api.myinvestor.es` con la sesión de la propia página.

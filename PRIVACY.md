@@ -14,6 +14,11 @@ que estás y solo con la sesión que esa página ya tiene:
 
 ## Envía
 
+- Solo a Financial Hub: a `https://financial-hub.es` o, si le das permiso y empezaste la
+  sincronización desde su página de importación, a `https://app.financial-hub.es`. Ese permiso se
+  pide una vez, cuando lo pulsas estando en esa página, y se quita en `chrome://extensions`. Una lectura se entrega y se confirma en
+  la pestaña desde la que se empezó. Si la has cerrado, en cualquier momento, ninguna otra la recibe
+  hasta que lo decidas tú.
 - El paquete llega a la página de importación de Financial Hub a través del navegador: se guarda
   en el almacenamiento de sesión del navegador hasta que esa página lo recoge (entonces se borra;
   también se pierde al cerrar el navegador). Financial Hub lo recibe con tu propia sesión iniciada,
@@ -28,7 +33,9 @@ que estás y solo con la sesión que esa página ya tiene:
   lectura y sus mensajes, para que puedas cerrar el popup y ver al reabrirlo en qué va o qué falló;
   el paquete ya validado, hasta que llega a la página de Financial Hub abierta para él o lo descartas
   o, si lo descargas, hasta que el popup lo guarda en tu ordenador; y, si algo falla, el informe sin
-  valores de abajo. Un paquete que no pasa la validación no se guarda.
+  valores de abajo. Un paquete que no pasa la validación no se guarda. También, qué pestaña de
+  Financial Hub abriste la última para importar (su número y su sitio, no su contenido), para saber
+  a cuál de los dos va la siguiente lectura.
 - **Entre usos**: nada de tu cuenta ni de tus lecturas. Desde qué día hay que leer lo dice Financial
   Hub, a partir de lo ya importado en la cartera que eliges. La fecha que guardaban versiones
   anteriores se borra al actualizar la extensión.
@@ -53,9 +60,13 @@ que estás y solo con la sesión que esa página ya tiene:
 - Nunca envía tu sesión ni tu token del bróker a Financial Hub ni a terceros: el adaptador los usa en
   la pestaña del bróker y solo contra la API del propio bróker, como hace su web.
 - Nunca envía más de lo que Financial Hub necesita: ni números de cuenta, ni DNI, ni dirección.
-- Nunca se ejecuta por su cuenta en páginas distintas de las webs de los brókers soportados y la
-  página de importación de Financial Hub (ver `manifest.json`); en cualquier otra web solo actúa
+- Nunca se ejecuta por su cuenta en páginas distintas de las webs de los brókers soportados y las
+  de Financial Hub (`financial-hub.es` y, solo si le das permiso, `app.financial-hub.es`; ver
+  `manifest.json`); en cualquier otra web solo actúa
   **Explorar**, y solo en la pestaña actual cuando lo pulsas.
+- El manifiesto de este repositorio incluye también `http://localhost/*`, para quien desarrolla la
+  extensión contra un Financial Hub en su propio ordenador. Ahí solo entrega si esa persona lo
+  configura a mano ([CONTRIBUTING.md](CONTRIBUTING.md#probarlo)); el paquete de la tienda no lo lleva.
 
 ## Uso limitado
 

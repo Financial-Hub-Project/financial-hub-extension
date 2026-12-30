@@ -182,6 +182,11 @@
       <button id="open-fh" class="secondary compact" hidden>Abrir FH</button>
     </div>
 
+    <div id="app-access" class="card" hidden>
+      <p id="app-access-text" style="color:var(--text); margin-bottom:6px;"></p>
+      <button id="allow-app">Permitir app.financial-hub.es</button>
+    </div>
+
     <p id="intro">Abre esta ventana desde la web de tu bróker con la sesión iniciada.</p>
 
     <div id="controls" hidden>
@@ -239,9 +244,13 @@
       <div id="preview-card" class="card" hidden>
         <strong style="display:block; margin-bottom:2px;">Resumen listo para aplicar</strong>
         <div id="preview-counts" class="counts"></div>
+        <p id="preview-site" style="color:var(--text); margin-bottom:6px;"></p>
+        <p id="preview-outcome" role="status" style="color:var(--text); margin-bottom:6px;" hidden></p>
+        <button id="see-portfolio" class="secondary" hidden>Ver la cartera</button>
         <div class="actions-inline">
           <button id="confirm-apply" class="primary-ok">Confirmar y actualizar cartera</button>
           <button id="review-link" class="link">Revisar en Financial Hub</button>
+          <button id="discard-preview" class="link">Descartar</button>
         </div>
       </div>
 

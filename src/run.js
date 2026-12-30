@@ -5,12 +5,13 @@
 //      │   ├──▶ delivered                 (sync via FH review page)
 //      │   ├──▶ waiting ──▶ delivered     (sync via the import page, once the bundle reached it)
 //      │   ├──▶ ready ──▶ saved           (download: the popup saved the bundle)
-//      │   ├──▶ cancelled                 (user cancelled the read)
+//      │   ├──▶ cancelled                 (user cancelled the read, or discarded it later)
 //      └──────▶ failed                    (with a failure report without values)
 //
 // Only a bundle that passed `validateBundle` is ever kept: in `ready` until the popup saves it, and
 // in `waiting` until it reaches the import page or the user discards it.
 
+import { siteName } from './origins.js';
 import { validateBundle } from './validate.js';
 
 const MAX_LINES = 40;
@@ -18,8 +19,8 @@ const MAX_TEXT = 300;
 
 /** Starts a read unless one is already running (the caller checks first that it is still alive) or
  * Financial Hub has not collected the last one, which a new read would replace. */
-export function begin(current, { id, broker, tabId, purpose, mode, range, portfolioId = null }, now) {
-  if (current?.status === 'running') return { busy: true, run: current };
+export function begin(current, { id, broker, tabId, purpose, mode, range, origin, fhTabId = null, portfolioId = null }, now) {
+  if (current?.status === 'running' || isConfirming(current, now)) return { busy: true, run: current };
   if (current?.status === 'waiting') return { waiting: true, run: current };
   return {
     run: {
@@ -29,6 +30,10 @@ export function begin(current, { id, broker, tabId, purpose, mode, range, portfo
       purpose,
       mode,
       range,
+      /** The site the read was started for, the only one that may receive it. */
+      origin,
+      /** The tab of that site it was started from, or null when none was open. */
+      fhTabId,
       portfolioId,
       status: 'running',
       awaitingSignature: false,
@@ -119,6 +124,18 @@ export function previewed(run, preview, now) {
   };
 }
 
+/** Past this, a confirmation whose outcome never came back is not waited for any longer. */
+export const CONFIRM_MAX_MS = 160_000;
+
+/** Whether a preview is being confirmed right now, so nothing else can be done with it. */
+export const isConfirming = (run, now) =>
+  run?.status === 'preview' && Number.isFinite(run.preview?.confirmingAt) && now - run.preview.confirmingAt < CONFIRM_MAX_MS;
+
+/** A preview whose confirmation starts (`confirmingAt`), or ends without being applied. `unknown`: it
+ * may have been, and only the portfolio tells. */
+export const confirming = (run, now) => ({ ...run, preview: { ...run.preview, confirmingAt: now, unknown: false }, updatedAt: now });
+export const unconfirmed = (run, unknown, now) => ({ ...run, preview: { ...run.preview, confirmingAt: null, unknown }, updatedAt: now });
+
 /** Transitions a previewed read into applied once Financial Hub confirms the import. */
 export function applied(run, { portfolioUrl = '/carteras' }, now) {
   const { bundle, ...rest } = run;
@@ -174,9 +191,19 @@ export function settle(current, message, tabId, now) {
   return { run, deliver: message.bundle };
 }
 
-/** A synced read that Financial Hub's import page still has to collect: it keeps its bundle. */
+/** A synced read that Financial Hub's import page still has to collect: it keeps its bundle.
+ * `hold`: why the user has to say where it goes: the tab it was started from is gone (`closed`) or
+ * has an import open (`importing`), or the permission of that site was taken away (`access`). */
 export function waiting(run, bundle, now) {
-  const line = 'Lectura terminada. Falta confirmar que ha llegado a Financial Hub: inicia sesión allí si te lo pide.';
+  const site = siteName(run.origin);
+  const held = {
+    closed: `Lectura terminada, pero la pestaña de ${site} donde empezaste se ha cerrado o ya no está allí. Sigue guardada en el navegador: abre ${site} para entregarla, o descártala.`,
+    access: `Lectura terminada, pero la extensión ya no tiene permiso para ${site}. Sigue guardada en el navegador: abre ${site} y vuelve a permitirlo para entregarla, o descártala.`,
+    importing: `Lectura terminada. La pestaña de ${site} donde empezaste tiene una importación abierta y no se toca: abre otra para entregar la lectura, o descártala.`,
+  };
+  const line =
+    held[run.hold] ??
+    'Lectura terminada. Falta confirmar que ha llegado a Financial Hub: inicia sesión allí si te lo pide.';
   return { ...run, status: 'waiting', bundle, lines: withLine(run, line), updatedAt: now };
 }
 

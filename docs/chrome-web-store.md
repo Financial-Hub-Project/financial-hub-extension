@@ -57,6 +57,7 @@ Financial Hub cuando el usuario lo pide.
 | `scripting` | Inyecta en esa pestaña el registrador de **Explorar** y lee su resultado. |
 | `https://newapp.myinvestor.es/*` | La web del bróker, donde corre el adaptador que lee la cuenta con la sesión de la página. |
 | `https://financial-hub.es/*` | Comprueba la sesión y las carteras del usuario, entrega la importación y consulta qué versión de la extensión es la vigente. |
+| `https://app.financial-hub.es/*` (opcional) | Lo mismo, salvo la versión, cuando el usuario empieza la sincronización desde ese sitio. Se pide con un clic suyo, estando ya en él; un permiso obligatorio nuevo desactivaría la extensión al actualizar hasta aceptarlo. |
 
 **Código remoto:** no.
 
