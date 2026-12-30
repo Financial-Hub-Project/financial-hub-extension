@@ -267,6 +267,12 @@ function render(run) {
     $('cancel').disabled = false;
   }
 
+  // The read's own site, which may not be the one the header offers for the next read.
+  const site = siteName(run.origin);
+  $('review-link').textContent = `Revisar en ${site}`;
+  $('open-portfolio').textContent = `Ver cartera en ${site}`;
+  $('open-delivered').textContent = run.lostTab ? `Abrir ${site}` : `Ir a ${site}`;
+
   // Inline preview card when clean update is ready to apply.
   const isPreview = run.status === 'preview' && Boolean(run.preview);
   $('preview-card').hidden = !isPreview;
@@ -284,6 +290,7 @@ function render(run) {
     chip(`+${added} ${added === 1 ? 'nuevo' : 'nuevos'}`, 'ok');
     chip(`${existing} ya importados`, 'neutral');
     if (warnings > 0) chip(`${warnings} ${warnings === 1 ? 'aviso' : 'avisos'}`, 'warn');
+    $('preview-site').textContent = run.origin ? `Se confirma en ${new URL(run.origin).host}.` : '';
     $('confirm-apply').disabled = false;
     $('confirm-apply').textContent = 'Confirmar y actualizar cartera';
   }
@@ -335,6 +342,7 @@ async function start(purpose) {
       history: range.history,
       portfolioId: range.portfolioId,
       origin: fhState.origin,
+      fhTabId: fhState.fhTabId,
     })
     .catch((error) => ({ ok: false, error: String(error.message ?? error) }));
   if (answer?.busy) notice('Ya hay una lectura en curso: espera a que termine o cancélala.', 'warn');
@@ -433,18 +441,16 @@ $('confirm-apply').addEventListener('click', async () => {
 });
 
 $('review-link').addEventListener('click', () => {
-  const path = shown?.preview?.reviewUrl || '/carteras/importar';
-  chrome.runtime.sendMessage({ type: 'open-fh', origin: shown?.origin, path }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'open-run', broker: shown?.broker, runId: shown?.id }).catch(() => {});
 });
 
 $('open-portfolio').addEventListener('click', () => {
-  const path = shown?.portfolioUrl || '/carteras';
-  chrome.runtime.sendMessage({ type: 'open-fh', origin: shown?.origin, path }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'open-run', broker: shown?.broker, runId: shown?.id }).catch(() => {});
 });
 
 $('open-delivered').addEventListener('click', () => {
   const message = shown?.reviewUrl
-    ? { type: 'open-fh', origin: shown.origin, path: shown.reviewUrl }
+    ? { type: 'open-run', broker: shown.broker, runId: shown.id }
     : { type: 'open-delivery', broker: shown?.broker };
   chrome.runtime.sendMessage(message).catch(() => {});
 });

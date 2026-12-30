@@ -11,6 +11,7 @@
 // Only a bundle that passed `validateBundle` is ever kept: in `ready` until the popup saves it, and
 // in `waiting` until it reaches the import page or the user discards it.
 
+import { siteName } from './origins.js';
 import { validateBundle } from './validate.js';
 
 const MAX_LINES = 40;
@@ -18,7 +19,7 @@ const MAX_TEXT = 300;
 
 /** Starts a read unless one is already running (the caller checks first that it is still alive) or
  * Financial Hub has not collected the last one, which a new read would replace. */
-export function begin(current, { id, broker, tabId, purpose, mode, range, origin, portfolioId = null }, now) {
+export function begin(current, { id, broker, tabId, purpose, mode, range, origin, fhTabId = null, portfolioId = null }, now) {
   if (current?.status === 'running') return { busy: true, run: current };
   if (current?.status === 'waiting') return { waiting: true, run: current };
   return {
@@ -31,6 +32,8 @@ export function begin(current, { id, broker, tabId, purpose, mode, range, origin
       range,
       /** The site the read was started for, the only one that may receive it. */
       origin,
+      /** The tab of that site it was started from, or null when none was open. */
+      fhTabId,
       portfolioId,
       status: 'running',
       awaitingSignature: false,
@@ -176,9 +179,13 @@ export function settle(current, message, tabId, now) {
   return { run, deliver: message.bundle };
 }
 
-/** A synced read that Financial Hub's import page still has to collect: it keeps its bundle. */
+/** A synced read that Financial Hub's import page still has to collect: it keeps its bundle.
+ * `lostTab`: the tab it was started from is gone, and the user has to say where it goes. */
 export function waiting(run, bundle, now) {
-  const line = 'Lectura terminada. Falta confirmar que ha llegado a Financial Hub: inicia sesión allí si te lo pide.';
+  const site = siteName(run.origin);
+  const line = run.lostTab
+    ? `Lectura terminada, pero la pestaña de ${site} donde empezaste se ha cerrado o ya no está allí. No se ha enviado nada: abre ${site} para entregarla allí, o descártala.`
+    : 'Lectura terminada. Falta confirmar que ha llegado a Financial Hub: inicia sesión allí si te lo pide.';
   return { ...run, status: 'waiting', bundle, lines: withLine(run, line), updatedAt: now };
 }
 

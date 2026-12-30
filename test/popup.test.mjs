@@ -28,7 +28,10 @@ function exercisePopup(scenario) {
           families: ['cash', 'funds'].map((family) => ({ family, importedThrough: daysAgo(10) })) } }] };
         if (message.type === 'status' && scenario === 'waiting') return { run: { id: 'r1', broker: 'myinvestor',
           status: 'waiting', startedAt: Date.now(), updatedAt: Date.now(), lines: ['A la espera'], bundle: '{}' } };
-        if (message.type === 'open-delivery' || message.type === 'cancel') { calls.push(message); return {}; }
+        if (message.type === 'status' && scenario === 'preview') return { run: { id: 'r1', broker: 'myinvestor',
+          status: 'preview', origin: 'https://app.financial-hub.es', startedAt: Date.now(), updatedAt: Date.now(), lines: [],
+          preview: { counts: { create: 1 } } } };
+        if (['open-delivery', 'cancel', 'open-run', 'open-fh'].includes(message.type)) { calls.push(message); return {}; }
         if (message.type === 'start') {
           starts.push(message);
           return new Promise((resolve) => { respond = resolve; });
@@ -42,6 +45,17 @@ function exercisePopup(scenario) {
     const sync = button('sync'), download = button('download');
     check(!button('controls').hidden && !sync.hidden, 'MyInvestor controls missing');
     check(sync.disabled === blocked && !download.disabled, 'incorrect initial version gate');
+    if (scenario === 'preview') {
+      await scheduler.yield();
+      // The header offers financial-hub.es for the next read; this one is confirmed where it was started.
+      check(!button('fh-status-text').textContent.includes('app.'), 'the header is not about the next read');
+      check(button('preview-site').textContent.includes('app.financial-hub.es'), 'the pending preview does not say its site');
+      check(button('review-link').textContent.includes('app.financial-hub.es'), 'the review does not say its site');
+      button('review-link').click();
+      check(calls[0]?.type === 'open-run' && calls[0].runId === 'r1', 'the review opens somewhere else');
+      document.documentElement.dataset.passed = 'yes';
+      return;
+    }
     if (scenario === 'waiting') {
       await scheduler.yield();
       check(!button('delivered-card').hidden && !button('discard').hidden, 'waiting read not shown');
@@ -118,7 +132,7 @@ test('MyInvestor popup starts sync and download, respects version blocks and unk
   mkdirSync('.scratch', { recursive: true });
   const profile = mkdtempSync(resolve('.scratch/popup-'));
   try {
-    for (const suffix of ['', '?scenario=blocked', '?scenario=unknown', '?scenario=waiting']) {
+    for (const suffix of ['', '?scenario=blocked', '?scenario=unknown', '?scenario=waiting', '?scenario=preview']) {
       const result = await Bun.$`${chrome} --headless --disable-background-networking --no-first-run --user-data-dir=${profile} --virtual-time-budget=3000 --dump-dom ${new URL(action.default_popup + suffix, server.url)}`.quiet();
       const tag = result.text().match(/<html[^>]*>/)?.[0];
       expect(tag).not.toContain('data-failure');

@@ -32,18 +32,36 @@ async function mainOrigin() {
   return localOrigin(origin) ? origin : DEFAULT_ORIGIN;
 }
 
-/** Remembers the tab the user comes from: the last import page that asked for a read (`opened`
- * false), or the one this extension opened on Financial Hub (`opened` true). */
-const noteEntry = (tabId, opened) => chrome.storage.session.set({ [ENTRY_KEY]: { tabId, opened } });
+const siteOf = (url) => FH_ORIGINS.find((origin) => sameOrigin(url, origin)) ?? null;
+const getTab = (tabId) => (Number.isInteger(tabId) ? chrome.tabs.get(tabId).catch(() => null) : null);
 
-/** That tab, while it is still where the user would start from: on an import page or, if this
- * extension opened it, wherever Financial Hub took it. */
+/** Remembers the tab the user comes from and its site: the last import page that asked for a read,
+ * or the tab this extension opened on Financial Hub (`opened`), whose site is not known until that
+ * opening ends (`origin` null). */
+const noteEntry = (tabId, origin, opened = false) =>
+  chrome.storage.session.set({ [ENTRY_KEY]: { tabId, origin, opened } });
+const readEntry = async () => (await chrome.storage.session.get(ENTRY_KEY))[ENTRY_KEY] ?? null;
+
+/** Follows the tab this extension opened only until that opening ends: where Financial Hub took it
+ * is its site. Leaving that site later is the user's own browsing, and forgets the tab for good. */
+async function followOpened(tabId, status, url) {
+  const entry = await readEntry();
+  if (!entry?.opened || entry.tabId !== tabId) return;
+  const site = siteOf(url);
+  if (entry.origin === null) {
+    if (status !== 'complete') return;
+    await (site ? noteEntry(tabId, site, true) : chrome.storage.session.remove(ENTRY_KEY));
+  } else if (site !== entry.origin) await chrome.storage.session.remove(ENTRY_KEY);
+}
+
+/** The tab the user comes from, while it is still there: on that site's import page or, if this
+ * extension opened it, on the site where that opening ended. */
 async function entryTab() {
-  const entry = (await chrome.storage.session.get(ENTRY_KEY))[ENTRY_KEY];
-  if (!entry) return null;
-  const tab = await chrome.tabs.get(entry.tabId).catch(() => null);
-  const origin = FH_ORIGINS.find((each) => sameOrigin(tab?.url, each));
-  return origin && (entry.opened || isImportUrl(tab.url, origin)) ? { id: tab.id, origin } : null;
+  const entry = await readEntry();
+  if (!entry?.origin) return null;
+  const { tabId, origin, opened } = entry;
+  const tab = await getTab(tabId);
+  return sameOrigin(tab?.url, origin) && (opened || isImportUrl(tab.url, origin)) ? { id: tabId, origin } : null;
 }
 
 /** Where a read started now goes: to the site the user comes from, by default financial-hub.es. */
@@ -68,21 +86,24 @@ function serial(task) {
 
 const readRun = async (broker) => (await chrome.storage.session.get(runKey(broker)))[runKey(broker)] ?? null;
 
-/** Saves a read and, when it starts or stops waiting for a signature, marks the extension's icon:
- * the broker itself does not always notify the phone, and the popup may be closed. */
+/** What the icon says while a read waits for the user: the broker does not always notify the phone,
+ * a lost tab opens nothing, and the popup may be closed. */
+const badgeOf = (run, name) => (signaturePrompt(run, name) ? 'FIRMA' : run?.status === 'waiting' && run.lostTab ? 'ABRE' : '');
+
+/** Saves a read and updates the icon's badge when what it waits for changes. */
 async function writeRun(run) {
   const before = await readRun(run.broker);
   await chrome.storage.session.set({ [runKey(run.broker)]: run });
   const name = brokerById(run.broker)?.name ?? run.broker;
-  const prompt = signaturePrompt(run, name);
-  if (Boolean(prompt) === Boolean(signaturePrompt(before, name))) return;
-  await announceSignature(prompt).catch(() => {});
+  const badge = badgeOf(run, name);
+  if (badge === badgeOf(before, name)) return;
+  await announce(badge).catch(() => {});
 }
 
-/** The action badge of a pending signature, visible with the popup closed, or its removal. */
-async function announceSignature(prompt) {
-  await chrome.action.setBadgeText({ text: prompt ? 'FIRMA' : '' });
-  if (prompt) await chrome.action.setBadgeBackgroundColor({ color: '#b45309' });
+/** The action badge, visible with the popup closed, or its removal. */
+async function announce(text) {
+  await chrome.action.setBadgeText({ text });
+  if (text) await chrome.action.setBadgeBackgroundColor({ color: '#b45309' });
 }
 
 /** A failed read with its failure report, which carries no values (report.js): the invalid
@@ -141,16 +162,22 @@ async function focusTab(tab, url) {
   return tab;
 }
 
+/** The tab a read was started from, or null once it was closed or left the site. No other tab ever
+ * takes its place: it could be a different person's session, or another task. */
+async function tabOfRead(run) {
+  const tab = await getTab(run.fhTabId);
+  return tab && sameOrigin(tab.url, originOf(run)) ? tab : null;
+}
+
 /**
- * Shows `url` in Financial Hub: in the tab already on it, else in one that is free, else in a new
- * one. A tab on the import page is never free: it may hold a file the user has not uploaded yet.
+ * Shows `url` of a read: in its own tab when that one is free, else in a new one. A tab on the
+ * import page is never free: it may hold a file the user has not uploaded yet.
  */
-async function showInFh(origin, url) {
-  const tabs = await fhTabs(origin);
-  const shown = tabs.find((tab) => tab.url === url);
-  if (shown) return focusTab(shown);
-  const free = preferredTab(tabs.filter((tab) => !isImportUrl(tab.url, origin)));
-  return free ? focusTab(free, url) : chrome.tabs.create({ url });
+async function showForRead(run, url) {
+  const own = await tabOfRead(run);
+  if (own && (own.url === url || !isImportUrl(own.url, originOf(run)))) return focusTab(own, own.url === url ? undefined : url);
+  const shown = (await fhTabs(originOf(run))).find((tab) => tab.url === url);
+  return shown ? focusTab(shown) : chrome.tabs.create({ url });
 }
 
 /** The import page for a waiting read: its broker, its mode and the portfolio its dates are for. */
@@ -166,16 +193,18 @@ function sameDestination(url, origin, run) {
 
 /**
  * Loads the import page for a waiting read and remembers its tab, the only one that may take the
- * bundle. The page asks for it only when it loads, so its own tab is loaded again and any other
- * import page is left alone.
+ * bundle: the read's own one, or a new one. The page asks for it only when it loads, so its own tab
+ * is loaded again and any other tab is left alone.
  */
 async function openImportPage(origin, run) {
   const url = deliveryUrl(origin, run);
   const tabs = await fhTabs(origin);
   const own = tabs.find((tab) => tab.id === run.deliveryTabId && isImportUrl(tab.url, origin) && sameDestination(tab.url, origin, run));
-  const target = own ?? preferredTab(tabs.filter((tab) => !isImportUrl(tab.url, origin)));
+  const start = tabs.find((tab) => tab.id === run.fhTabId && !isImportUrl(tab.url, origin));
+  const target = own ?? start;
   const tab = target ? await focusTab(target, url) : await chrome.tabs.create({ url });
-  await writeRun({ ...run, deliveryTabId: tab.id });
+  // From here on this is the read's tab, also when the user chose to open one for a lost tab.
+  await writeRun({ ...run, deliveryTabId: tab.id, lostTab: false });
 }
 
 /** The waiting read that a message from its own import page is about, or null. */
@@ -252,8 +281,8 @@ const handlers = {
     await chrome.tabs.create({ url });
     return { ok: true, url };
   },
-  /** From the popup: where a read would go now, and whether an open tab of that site is connected
-   * and signed in. */
+  /** From the popup: where a read would go now, and whether an open tab of that site (`fhTabId`, the
+   * one a read started now belongs to) is connected and signed in. */
   async 'fh-status'(message, sender) {
     if (sender.tab) return {};
     const origin = await chosenOrigin();
@@ -261,23 +290,30 @@ const handlers = {
     const fhTab = await findFhTab(origin);
     if (!fhTab) return { connected: false, origin };
     const res = await bridgeCall(fhTab.id, origin, 'status', { broker });
-    if (!res.ok) return { connected: false, origin, tabOpen: true };
-    return { connected: true, origin, ...statusAnswer(res.data) };
+    if (!res.ok) return { connected: false, origin, fhTabId: fhTab.id, tabOpen: true };
+    return { connected: true, origin, fhTabId: fhTab.id, ...statusAnswer(res.data) };
   },
 
-  /** From the popup: focuses an existing tab of the site it shows or opens one at
-   * `origin + (path || '/carteras')`. The one opened to connect is where the user comes from next. */
+  /** From the popup: focuses an open tab of the site its header shows, or opens one to connect,
+   * which is where the user comes from next. */
   async 'open-fh'(message, sender) {
     if (sender.tab) return { ok: false };
     const origin = await shownOrigin(message.origin);
-    const hasPath = typeof message.path === 'string' && message.path.length > 0;
-    const url = originUrl(origin, hasPath ? message.path : '/carteras');
-    const open = hasPath ? null : await findFhTab(origin);
+    const open = await findFhTab(origin);
+    const url = originUrl(origin, '/carteras');
     if (open) await focusTab(open);
-    else {
-      const shown = await showInFh(origin, url);
-      if (!hasPath) await noteEntry(shown.id, true);
-    }
+    else await noteEntry((await chrome.tabs.create({ url })).id, null, true);
+    return { ok: true, url };
+  },
+
+  /** From the popup: opens the review or the portfolio of a read, on the site it belongs to. */
+  async 'open-run'(message, sender) {
+    const broker = brokerById(message.broker);
+    const run = !sender.tab && broker ? await readRun(broker.id) : null;
+    if (!run || run.id !== message.runId) return { ok: false };
+    const path = run.status === 'applied' ? run.portfolioUrl : (run.reviewUrl ?? '/carteras/importar');
+    const url = originUrl(originOf(run), path);
+    await showForRead(run, url);
     return { ok: true, url };
   },
 
@@ -294,7 +330,7 @@ const handlers = {
     }
     const own = (await fhTabs(origin)).find((tab) => tab.id === run.deliveryTabId);
     if (own) await focusTab(own);
-    else await showInFh(origin, originUrl(origin, '/carteras'));
+    else await showForRead(run, originUrl(origin, '/carteras'));
     return { ok: true };
   },
 
@@ -320,7 +356,13 @@ const handlers = {
     const history = orderHistory(message);
     const portfolioId = typeof message.portfolioId === 'string' && message.portfolioId ? message.portfolioId : null;
     const origin = await shownOrigin(message.origin);
-    const request = { id: crypto.randomUUID(), broker: broker.id, tabId: message.tabId, purpose, mode, origin, portfolioId };
+    // The tab the popup talked to; the portfolio and its dates came from there.
+    const fhTab = Number.isInteger(message.fhTabId) ? await getTab(message.fhTabId) : await findFhTab(origin);
+    if (purpose === 'sync' && Number.isInteger(message.fhTabId) && !sameOrigin(fhTab?.url, origin))
+      return { ok: false, error: `La pestaña de ${siteName(origin)} se ha cerrado o ya no está allí. Cierra esta ventana y vuelve a abrirla.` };
+    const request = {
+      id: crypto.randomUUID(), broker: broker.id, tabId: message.tabId, purpose, mode, origin, fhTabId: fhTab?.id ?? null, portfolioId,
+    };
     const started = begin(await current(broker.id), { ...request, range: { from: message.from, to: message.to } }, Date.now());
     if (started.busy) return { ok: false, busy: true, run: started.run };
     if (started.waiting) {
@@ -376,9 +418,12 @@ const handlers = {
       return { ok: false, error: 'No hay ninguna vista previa pendiente de confirmar.' };
     }
     const origin = originOf(run);
-    const fhTab = await findFhTab(origin);
+    const fhTab = await tabOfRead(run);
     if (!fhTab) {
-      return { ok: false, error: `Abre ${siteName(origin)} para confirmar y aplicar la actualización.` };
+      return {
+        ok: false,
+        error: `La pestaña de ${siteName(origin)} donde empezaste se ha cerrado o ya no está allí. Pulsa «Revisar» para confirmar la importación allí.`,
+      };
     }
     const { sessionId, receiptId, compilationHash, portfolioId } = run.preview;
     const res = await bridgeCall(fhTab.id, origin, 'apply-import', { sessionId, receiptId, compilationHash });
@@ -439,9 +484,15 @@ const handlers = {
     }
 
     const origin = originOf(run);
+    const startTab = await tabOfRead(run);
+    if (Number.isInteger(run.fhTabId) && !startTab) {
+      // Nothing is opened or sent in its place: the user decides from the popup.
+      await writeRun(waiting({ ...result.run, lostTab: true }, result.deliver, Date.now()));
+      return { ok: true };
+    }
     // Without a chosen portfolio the bridge would create one: the import page asks for it instead.
     const hasTarget = run.mode === 'new' || Boolean(run.portfolioId);
-    const fhTab = hasTarget ? await findFhTab(origin) : null;
+    const fhTab = hasTarget ? startTab : null;
     if (fhTab) {
       const fhStatus = await bridgeCall(fhTab.id, origin, 'status', { broker: broker.importBroker });
       if (fhStatus.ok && statusAnswer(fhStatus.data).signedIn) {
@@ -476,7 +527,7 @@ const handlers = {
           }
 
           try {
-            await showInFh(origin, originUrl(origin, reviewUrl));
+            await showForRead(run, originUrl(origin, reviewUrl));
             const line =
               blockingCount > 0 || data.needsAmendConfirm
                 ? 'Hay incidencias o cambios que revisar en Financial Hub: revisa la vista previa.'
@@ -509,7 +560,8 @@ const handlers = {
    * import page that asks is also where the user comes from: the next read goes to its site. */
   async 'take-bundle'(message, sender) {
     const known = BROKERS.some((broker) => broker.importBroker === message.broker);
-    if (known && FH_ORIGINS.some((origin) => fromImportPage(sender, origin))) await noteEntry(sender.tab.id, false);
+    const site = FH_ORIGINS.find((origin) => fromImportPage(sender, origin));
+    if (known && site) await noteEntry(sender.tab.id, site);
     const found = await readOfPage(sender, (_run, broker) => broker.importBroker === message.broker);
     if (!found) return {};
     const url = deliveryUrl(originOf(found.run), found.run);
@@ -528,8 +580,10 @@ const handlers = {
 chrome.runtime.onInstalled.addListener(() => chrome.storage.local.remove(BROKERS.map(({ id }) => `lastTo:${id}`)));
 
 // Exploring a broker's web records in the page until it reloads: the tab's REC badge goes with it.
-chrome.tabs.onUpdated.addListener((tabId, change) => {
+chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status === 'loading') chrome.action.setBadgeText({ tabId, text: null }).catch(() => {});
+  const { url } = tab; // as it was in this event: by the time it is handled the tab may be elsewhere
+  if (change.status) void serial(() => followOpened(tabId, change.status, url)).catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {

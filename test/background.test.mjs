@@ -63,7 +63,7 @@ globalThis.chrome = {
   },
   storage: { session: env.session, local: env.local },
   tabs: {
-    onUpdated: { addListener() {} },
+    onUpdated: { addListener: (listener) => (env.tabUpdated = listener) },
     /** Like Chrome: only the tabs of the asked site, without its port. */
     async query({ url }) {
       return env.fhTabs.filter((tab) => tab.url.startsWith(url.slice(0, -2)));
@@ -591,14 +591,92 @@ test('the review and the confirmation of a read started from app.financial-hub.e
   assert.deepEqual(calls, ['status', 'upload-import', 'apply-import'].map((action) => [action, APP_ORIGIN, FH_TAB_ID]));
 });
 
-test('the tab the extension opens to connect is followed to the site Financial Hub takes it to', async () => {
-  await send({ type: 'open-fh' }, popup);
-  assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras`]);
-  assert.equal(await destination(), DEFAULT_ORIGIN);
-  env.fhTabs[0].url = `${APP_ORIGIN}/carteras`;
+/** A tab loads another address: Chrome reports the start and the end of that navigation. */
+function navigate(tab, ...urls) {
+  for (const url of urls) {
+    tab.url = url;
+    env.tabUpdated(tab.id, { status: 'loading' }, { ...tab });
+  }
+  env.tabUpdated(tab.id, { status: 'complete' }, { ...tab });
+}
+
+test('the tab the extension opens to connect counts for the site where that same opening ends, and no later one', async () => {
+  const open = async (...urls) => {
+    env.session.data.clear();
+    env.fhTabs = [];
+    await send({ type: 'open-fh' }, popup);
+    assert.equal(env.created.at(-1), `${DEFAULT_ORIGIN}/carteras`);
+    navigate(env.fhTabs[0], ...urls);
+    return env.fhTabs[0];
+  };
+  // Redirected by Financial Hub while it opened.
+  const redirected = await open(`${APP_ORIGIN}/carteras`);
   assert.equal(await destination(), APP_ORIGIN);
-  env.fhTabs[0].url = 'https://app.financial-hub.es.evil.example/carteras';
+  navigate(redirected, `${APP_ORIGIN}/acciones`);
+  assert.equal(await destination(), APP_ORIGIN);
+  // The user leaves: coming back by hand is not starting there.
+  navigate(redirected, 'https://example.org/');
+  navigate(redirected, `${APP_ORIGIN}/carteras`);
   assert.equal(await destination(), DEFAULT_ORIGIN);
+
+  // It opened on financial-hub.es and the user goes to the app later, in the same tab.
+  const stayed = await open(`${DEFAULT_ORIGIN}/carteras`);
+  navigate(stayed, `${APP_ORIGIN}/carteras`);
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+
+  await open('https://app.financial-hub.es.evil.example/carteras');
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+});
+
+// The same site can be open twice, with another person's session or another task: a read belongs to
+// the tab it was started from.
+test('a read is uploaded and confirmed only in its own tab; if it is gone nothing takes its place', async () => {
+  const own = { id: 50, url: `${DEFAULT_ORIGIN}/carteras`, active: false, windowId: 1 };
+  const other = { id: 51, url: `${DEFAULT_ORIGIN}/carteras/pf_1`, active: true, windowId: 1 };
+  const clean = { applyReady: true, blockingCount: 0, sessionId: '7', receiptId: '7', compilationHash: 'h', reviewUrl: '/carteras/importar?sesion=7' };
+  const calls = [];
+  env.bridgeResponder = (message, tabId) => {
+    calls.push([message.action, tabId]);
+    return { ok: true, data: message.action === 'status' ? { signedIn: true, portfolios: [] } : clean };
+  };
+  env.tabAnswer = { ok: true };
+  const start = async () => {
+    env.session.data.clear();
+    env.created.length = env.updated.length = calls.length = 0;
+    env.fhTabs = [own, other];
+    const { run } = await send(
+      { type: 'start', broker: 'myinvestor', tabId: TAB, fhTabId: own.id, origin: DEFAULT_ORIGIN, purpose: 'sync', mode: 'update', from: '2026-08-10', to: '2026-11-07', portfolioId: PORTFOLIO_A },
+      popup,
+    );
+    return () => send({ type: 'collected', runId: run.id, ok: true, bundle: valid }, brokerTab);
+  };
+
+  // Closed while reading: nothing is sent or opened until the user says so.
+  let finish = await start();
+  env.fhTabs = [other];
+  await finish();
+  let run = await readState();
+  assert.equal(run.status, 'waiting');
+  assert.match(run.lines.at(-1), /donde empezaste se ha cerrado/);
+  assert.deepEqual([calls, env.created, env.updated], [[], [], []]);
+  assert.deepEqual(await takeBundle({ tab: { id: other.id }, frameId: 0, origin: DEFAULT_ORIGIN, url: importUrlOf(PORTFOLIO_A) }), {});
+  await send({ type: 'open-delivery', broker: 'myinvestor' }, popup);
+  assert.deepEqual([env.created, env.updated], [[importUrlOf(PORTFOLIO_A)], []]);
+  assert.equal((await collect()).bundle, valid);
+
+  // Closed with the preview on screen: it is not confirmed elsewhere, and the review opens apart.
+  finish = await start();
+  await finish();
+  assert.deepEqual(calls, [['status', own.id], ['upload-import', own.id]]);
+  env.fhTabs = [other];
+  const refused = await send({ type: 'confirm-apply', broker: 'myinvestor' }, popup);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /donde empezaste se ha cerrado/);
+  assert.equal(calls.length, 2);
+  run = await readState();
+  assert.equal(run.status, 'preview');
+  await send({ type: 'open-run', broker: 'myinvestor', runId: run.id }, popup);
+  assert.deepEqual([env.created, env.updated], [[`${DEFAULT_ORIGIN}/carteras/importar?sesion=7`], []]);
 });
 
 test('an answer that does not say nothing blocks the import is never confirmed from the popup', async () => {

@@ -93,12 +93,19 @@ function headers(extra = {}) {
   return set;
 }
 
-/** A path fit for an error message (it ends up in public failure reports): ids become `{id}`. */
+/** The words of MyInvestor's own API in the paths this adapter calls. */
+const PATH_WORDS = new Set([
+  '', 'account', 'api', 'broker', 'cash-accounts', 'cperf-server', 'flows', 'managed-portfolios', 'orders',
+  'pension-plans', 'positions', 'securities-accounts', 'self', 'self-basic', 'signature', 'stock-orders', 'v2', 'v3',
+]);
+
+/** A path fit for an error message, which ends up in public failure reports: whatever is not one of
+ * those words is the user's (an id can be short, or only letters) and becomes `{id}`. */
 const endpoint = (path) =>
   path
     .split('?')[0]
     .split('/')
-    .map((part) => (part.length >= 6 && /\d/.test(part) ? '{id}' : part))
+    .map((part) => (PATH_WORDS.has(part) ? part : '{id}'))
     .join('/');
 
 async function call(path, init = {}, runSignal = null) {

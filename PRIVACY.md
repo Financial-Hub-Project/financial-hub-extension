@@ -15,8 +15,8 @@ que estás y solo con la sesión que esa página ya tiene:
 ## Envía
 
 - Solo a Financial Hub: a `https://financial-hub.es` o, si empezaste la sincronización desde su
-  página de importación, a `https://app.financial-hub.es`. Una lectura termina en el sitio desde el
-  que se empezó; el popup te dice cuál es cuando no es el de siempre.
+  página de importación, a `https://app.financial-hub.es`. Una lectura se entrega y se confirma en
+  la pestaña desde la que se empezó. Si la has cerrado, no se envía nada hasta que lo decidas tú.
 - El paquete llega a la página de importación de Financial Hub a través del navegador: se guarda
   en el almacenamiento de sesión del navegador hasta que esa página lo recoge (entonces se borra;
   también se pierde al cerrar el navegador). Financial Hub lo recibe con tu propia sesión iniciada,
@@ -32,8 +32,8 @@ que estás y solo con la sesión que esa página ya tiene:
   el paquete ya validado, hasta que llega a la página de Financial Hub abierta para él o lo descartas
   o, si lo descargas, hasta que el popup lo guarda en tu ordenador; y, si algo falla, el informe sin
   valores de abajo. Un paquete que no pasa la validación no se guarda. También, qué pestaña de
-  Financial Hub abriste la última para importar (su número, no su contenido), para saber a cuál de
-  los dos sitios va la siguiente lectura.
+  Financial Hub abriste la última para importar (su número y su sitio, no su contenido), para saber
+  a cuál de los dos va la siguiente lectura.
 - **Entre usos**: nada de tu cuenta ni de tus lecturas. Desde qué día hay que leer lo dice Financial
   Hub, a partir de lo ya importado en la cartera que eliges. La fecha que guardaban versiones
   anteriores se borra al actualizar la extensión.
@@ -61,6 +61,9 @@ que estás y solo con la sesión que esa página ya tiene:
 - Nunca se ejecuta por su cuenta en páginas distintas de las webs de los brókers soportados y las
   de Financial Hub (`financial-hub.es` y `app.financial-hub.es`; ver `manifest.json`); en cualquier otra web solo actúa
   **Explorar**, y solo en la pestaña actual cuando lo pulsas.
+- El manifiesto de este repositorio incluye también `http://localhost/*`, para quien desarrolla la
+  extensión contra un Financial Hub en su propio ordenador. Ahí solo entrega si esa persona lo
+  configura a mano ([CONTRIBUTING.md](CONTRIBUTING.md#probarlo)); el paquete de la tienda no lo lleva.
 
 ## Uso limitado
 

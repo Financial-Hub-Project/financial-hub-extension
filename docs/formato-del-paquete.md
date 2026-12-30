@@ -24,12 +24,15 @@ paquete con los mismos mensajes; solo cambia el origen.
 | Se empezó… | Va a |
 | --- | --- |
 | Desde la página de importación de `https://app.financial-hub.es`, que sigue abierta | `https://app.financial-hub.es` |
-| Desde la pestaña que abrió el botón del popup, si Financial Hub la ha llevado allí | `https://app.financial-hub.es` |
+| Desde la pestaña que abrió el botón del popup, si esa misma apertura acabó allí | `https://app.financial-hub.es` |
 | De cualquier otra manera | `https://financial-hub.es` |
 
 Si hay páginas de importación de los dos, cuenta la última que se abrió. El sitio se fija al empezar
-la lectura (`origin`) y no cambia: comprobar la sesión, subir el paquete, revisar y confirmar ocurren
-allí, y una página del otro no recibe nada.
+la lectura (`origin`) y no cambia, y con él la pestaña desde la que se empezó: subir el paquete y
+confirmar ocurren solo en ella. Si se ha cerrado o ya no está en ese sitio, no se envía nada ni se
+usa otra: el icono avisa y el usuario elige entre abrir una página nueva de ese sitio o descartar la
+lectura. Lo que haya que enseñar (la revisión o la página de importación) se abre en esa pestaña o,
+si estaba en una importación y podría tener ficheros elegidos, en una nueva.
 
 Mensajes con la página, siempre de la ventana a sí misma y en su propio origen:
 

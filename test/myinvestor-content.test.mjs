@@ -209,6 +209,20 @@ test('duplicate account ids or missing mandatory pieces fail the read', async ()
   }
 });
 
+// The error of a failed read goes into a report the user pastes in a public issue.
+test('an error never names an account, however short its id is or if it has only letters', async () => {
+  for (const accountId of ['A1', '42', 'JOSEGARCIA', 'cuenta-ana', 'orders2'])
+    for (const failing of ['/orders?', '/stock-orders?', '/orders/']) {
+      const result = await collect(
+        { securities: [{ accountId, type: 'STANDARD' }], funds: [{ ...FUND, reference: accountId }] },
+        { respond: async (url) => (url.includes(failing) ? { status: 403, json: async () => ({}) } : undefined) },
+      );
+      assert.equal(result.ok, false);
+      assert.match(result.error, /^MyInvestor respondió 403 en \/(?:cperf-server|broker)\//);
+      assert.equal(result.error.includes(accountId), false, result.error);
+    }
+});
+
 test('a request that never ends aborts with a redacted timeout message, before or after headers', async () => {
   const hang = (_url, signal, triggerTimeout) =>
     new Promise((_, reject) => {
