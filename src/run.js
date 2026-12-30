@@ -180,12 +180,17 @@ export function settle(current, message, tabId, now) {
 }
 
 /** A synced read that Financial Hub's import page still has to collect: it keeps its bundle.
- * `lostTab`: the tab it was started from is gone, and the user has to say where it goes. */
+ * `hold`: why the user has to say where it goes: the tab it was started from is gone (`closed`) or
+ * has an import open (`importing`). */
 export function waiting(run, bundle, now) {
   const site = siteName(run.origin);
-  const line = run.lostTab
-    ? `Lectura terminada, pero la pestaña de ${site} donde empezaste se ha cerrado o ya no está allí. No se ha enviado nada: abre ${site} para entregarla allí, o descártala.`
-    : 'Lectura terminada. Falta confirmar que ha llegado a Financial Hub: inicia sesión allí si te lo pide.';
+  const held = {
+    closed: `Lectura terminada, pero la pestaña de ${site} donde empezaste se ha cerrado o ya no está allí. Sigue guardada en el navegador: abre ${site} para entregarla, o descártala.`,
+    importing: `Lectura terminada. La pestaña de ${site} donde empezaste tiene una importación abierta y no se toca: abre otra para entregar la lectura, o descártala.`,
+  };
+  const line =
+    held[run.hold] ??
+    'Lectura terminada. Falta confirmar que ha llegado a Financial Hub: inicia sesión allí si te lo pide.';
   return { ...run, status: 'waiting', bundle, lines: withLine(run, line), updatedAt: now };
 }
 

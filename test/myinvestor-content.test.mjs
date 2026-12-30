@@ -209,17 +209,33 @@ test('duplicate account ids or missing mandatory pieces fail the read', async ()
   }
 });
 
-// The error of a failed read goes into a report the user pastes in a public issue.
-test('an error never names an account, however short its id is or if it has only letters', async () => {
-  for (const accountId of ['A1', '42', 'JOSEGARCIA', 'cuenta-ana', 'orders2'])
-    for (const failing of ['/orders?', '/stock-orders?', '/orders/']) {
-      const result = await collect(
-        { securities: [{ accountId, type: 'STANDARD' }], funds: [{ ...FUND, reference: accountId }] },
-        { respond: async (url) => (url.includes(failing) ? { status: 403, json: async () => ({}) } : undefined) },
-      );
-      assert.equal(result.ok, false);
-      assert.match(result.error, /^MyInvestor respondió 403 en \/(?:cperf-server|broker)\//);
-      assert.equal(result.error.includes(accountId), false, result.error);
+// The error of a failed read goes into a report the user pastes in a public issue. An id is hidden
+// for where it is in the path: it can be short, only letters, or one of the API's own words.
+test('an error never names an account or an order, whatever its id looks like', async () => {
+  const at = '/cperf-server/api';
+  for (const id of ['A1', '42', 'JOSEGARCIA', 'api', 'signature', 'orders', 'self-basic', 'v2'])
+    for (const [failing, shown] of [
+      [`/v3/securities-accounts/${id}/orders?`, `${at}/v3/securities-accounts/{id}/orders`],
+      [`/v2/securities-accounts/${id}/orders/${id}`, `${at}/v2/securities-accounts/{id}/orders/{id}`],
+      [`/broker/v2/stock-orders/${id}`, '/broker/v2/stock-orders/{id}'],
+      ['/broker/v2/stock-orders?', '/broker/v2/stock-orders'],
+    ]) {
+      // Answered by the exact path: the shared fake looks for words an id may have here.
+      const answers = {
+        [`${at}/v2/securities-accounts/self-basic`]: [{ accountId: id, type: 'STANDARD' }],
+        [`${at}/v2/cash-accounts/self`]: account.cash,
+        [`${at}/v3/securities-accounts/${id}/orders`]: [{ ...FUND, reference: id }],
+        [`${at}/v2/securities-accounts/${id}/orders/${id}`]: account.fundDetail,
+        '/broker/v2/stock-orders': [{ ...account.stocks[0], id }],
+      };
+      const respond = async (url) => {
+        const { pathname } = new URL(url);
+        return url.includes(failing)
+          ? { status: 403, json: async () => ({}) }
+          : { status: 200, json: async () => ({ payload: { data: answers[pathname] } }) };
+      };
+      const result = await collect({}, { respond });
+      assert.equal(result.error, `MyInvestor respondió 403 en ${shown}`);
     }
 });
 

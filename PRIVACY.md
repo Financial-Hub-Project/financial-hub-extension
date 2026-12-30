@@ -16,7 +16,8 @@ que estás y solo con la sesión que esa página ya tiene:
 
 - Solo a Financial Hub: a `https://financial-hub.es` o, si empezaste la sincronización desde su
   página de importación, a `https://app.financial-hub.es`. Una lectura se entrega y se confirma en
-  la pestaña desde la que se empezó. Si la has cerrado, no se envía nada hasta que lo decidas tú.
+  la pestaña desde la que se empezó. Si la has cerrado, en cualquier momento, ninguna otra la recibe
+  hasta que lo decidas tú.
 - El paquete llega a la página de importación de Financial Hub a través del navegador: se guarda
   en el almacenamiento de sesión del navegador hasta que esa página lo recoge (entonces se borra;
   también se pierde al cerrar el navegador). Financial Hub lo recibe con tu propia sesión iniciada,

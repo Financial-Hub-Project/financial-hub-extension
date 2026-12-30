@@ -29,10 +29,18 @@ paquete con los mismos mensajes; solo cambia el origen.
 
 Si hay páginas de importación de los dos, cuenta la última que se abrió. El sitio se fija al empezar
 la lectura (`origin`) y no cambia, y con él la pestaña desde la que se empezó: subir el paquete y
-confirmar ocurren solo en ella. Si se ha cerrado o ya no está en ese sitio, no se envía nada ni se
-usa otra: el icono avisa y el usuario elige entre abrir una página nueva de ese sitio o descartar la
-lectura. Lo que haya que enseñar (la revisión o la página de importación) se abre en esa pestaña o,
-si estaba en una importación y podría tener ficheros elegidos, en una nueva.
+confirmar ocurren solo en ella.
+
+Si la subida directa no se puede hacer o falla, la extensión vuelve a mirar esa pestaña:
+
+- Si sigue ahí, carga en ella la página de importación, que recoge el paquete.
+- Si se ha cerrado, ya no está en ese sitio o tiene una importación abierta (podría tener ficheros
+  elegidos), el paquete se queda guardado y no se abre nada. El icono avisa (`ABRE`) y el usuario
+  elige en el popup entre abrir una página nueva de ese sitio o descartar la lectura.
+- Si al empezar no había ninguna pestaña de ese sitio, abre una nueva.
+
+La revisión de un paquete ya subido se abre en esa pestaña o, si tiene una importación abierta, en
+otra.
 
 Mensajes con la página, siempre de la ventana a sí misma y en su propio origen:
 

@@ -87,8 +87,8 @@ function serial(task) {
 const readRun = async (broker) => (await chrome.storage.session.get(runKey(broker)))[runKey(broker)] ?? null;
 
 /** What the icon says while a read waits for the user: the broker does not always notify the phone,
- * a lost tab opens nothing, and the popup may be closed. */
-const badgeOf = (run, name) => (signaturePrompt(run, name) ? 'FIRMA' : run?.status === 'waiting' && run.lostTab ? 'ABRE' : '');
+ * a read on hold opens nothing, and the popup may be closed. */
+const badgeOf = (run, name) => (signaturePrompt(run, name) ? 'FIRMA' : run?.status === 'waiting' && run.hold ? 'ABRE' : '');
 
 /** Saves a read and updates the icon's badge when what it waits for changes. */
 async function writeRun(run) {
@@ -203,8 +203,39 @@ async function openImportPage(origin, run) {
   const start = tabs.find((tab) => tab.id === run.fhTabId && !isImportUrl(tab.url, origin));
   const target = own ?? start;
   const tab = target ? await focusTab(target, url) : await chrome.tabs.create({ url });
-  // From here on this is the read's tab, also when the user chose to open one for a lost tab.
-  await writeRun({ ...run, deliveryTabId: tab.id, lostTab: false });
+  // From here on this is the read's tab, also when the user opened it for a read on hold.
+  await writeRun({ ...run, deliveryTabId: tab.id, hold: null });
+}
+
+/**
+ * Hands a finished read to an import page without asking only where that surprises nobody: in the
+ * tab it was started from, looked at again now because it may have been closed at any moment, or in
+ * a new one when none was open at the start. Otherwise the bundle is kept and nothing is opened:
+ * the user decides from the popup.
+ */
+async function deliverByPage(run, pending) {
+  const origin = originOf(run);
+  const hold = async (reason) => writeRun(waiting({ ...run, hold: reason }, pending.bundle, Date.now()));
+  if (!Number.isInteger(run.fhTabId)) {
+    try {
+      await writeRun(pending);
+      await openImportPage(origin, pending);
+    } catch (error) {
+      await writeRun(fail(run, `No se pudo abrir Financial Hub: ${error?.message ?? error}`));
+    }
+    return;
+  }
+  const start = await tabOfRead(run);
+  if (!start) return hold('closed');
+  // An open import may hold files the user chose: loading it again would drop them.
+  if (isImportUrl(start.url, origin)) return hold('importing');
+  try {
+    // Before loading the page: it asks for the bundle as soon as it opens.
+    await writeRun({ ...pending, deliveryTabId: start.id });
+    await focusTab(start, deliveryUrl(origin, run));
+  } catch {
+    await hold('closed');
+  }
 }
 
 /** The waiting read that a message from its own import page is about, or null. */
@@ -485,11 +516,6 @@ const handlers = {
 
     const origin = originOf(run);
     const startTab = await tabOfRead(run);
-    if (Number.isInteger(run.fhTabId) && !startTab) {
-      // Nothing is opened or sent in its place: the user decides from the popup.
-      await writeRun(waiting({ ...result.run, lostTab: true }, result.deliver, Date.now()));
-      return { ok: true };
-    }
     // Without a chosen portfolio the bridge would create one: the import page asks for it instead.
     const hasTarget = run.mode === 'new' || Boolean(run.portfolioId);
     const fhTab = hasTarget ? startTab : null;
@@ -543,15 +569,9 @@ const handlers = {
       }
     }
 
-    // Without a target, a signed-in Financial Hub tab or a successful upload, the import page takes
-    // the bundle, and the read is delivered only once it got there.
-    try {
-      const run = waiting(result.run, result.deliver, Date.now());
-      await writeRun(run);
-      await openImportPage(origin, run);
-    } catch (error) {
-      await writeRun(fail(run, `No se pudo abrir Financial Hub: ${error?.message ?? error}`));
-    }
+    // Without a target, a signed-in tab or a successful upload, an import page takes the bundle, and
+    // the read is delivered only once it got there.
+    await deliverByPage(run, waiting(result.run, result.deliver, Date.now()));
     return { ok: true };
   },
 

@@ -146,6 +146,15 @@ async function deliver(mode = 'new', portfolioId = null, bundle = valid) {
   return started.run;
 }
 
+/** The read is on hold and nothing was opened or loaded; the user opens a page for it. */
+async function openHeld() {
+  const run = await readState();
+  assert.equal(run.status, 'waiting');
+  assert.ok(run.hold);
+  assert.deepEqual([env.created, env.updated], [[], []]);
+  await send({ type: 'open-delivery', broker: 'myinvestor' }, popup);
+}
+
 beforeEach(() => {
   env.session.data.clear();
   env.local.data.clear();
@@ -190,6 +199,7 @@ test('only the page opened for a read, on its own portfolio, receives it', async
   const pageOf = (id) => `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=actualizar&cartera=${id}`;
   env.fhTabs = [{ id: FH_TAB_ID, url: pageOf(B), active: true, windowId: 1 }];
   await deliver('update', A);
+  await openHeld();
   const own = await deliveryPage();
   assert.equal(own.url, pageOf(A));
   for (const other of [
@@ -262,9 +272,9 @@ test('a read whose Financial Hub tab cannot open fails and keeps no bundle', asy
   assert.deepEqual(await takeBundle(importPage()), {});
 });
 
-test('a second sync with the import page already open gets a page that asks for it', async () => {
+test('a sync started with an import open leaves it alone and waits for the user to open another page', async () => {
   // The page announces itself only when it mounts: focusing the open one would deliver nothing,
-  // and reloading it would drop the read it already holds.
+  // and reloading it would drop what it already holds.
   const open = `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`;
   for (const url of [open, `${DEFAULT_ORIGIN}/carteras/importar?sesion=12`]) {
     env.session.data.clear();
@@ -272,6 +282,7 @@ test('a second sync with the import page already open gets a page that asks for 
     env.updated.length = 0;
     env.fhTabs = [{ id: FH_TAB_ID, url, active: true, windowId: 1 }];
     await deliver();
+    await openHeld();
     assert.deepEqual(env.created, [open]);
     assert.deepEqual(env.updated, []);
     assert.equal((await readState()).status, 'waiting');
@@ -295,6 +306,7 @@ test('a read nobody collected is never replaced: it is collected or discarded fi
   assert.equal((await collect()).bundle, valid);
 
   // Discarding is explicit, drops the bundle, and never rewrites a read that was collected.
+  env.fhTabs = [];
   await deliver();
   const second = await readState();
   const secondPage = await deliveryPage();
@@ -302,6 +314,7 @@ test('a read nobody collected is never replaced: it is collected or discarded fi
   assert.equal((await send({ type: 'cancel', broker: 'myinvestor', runId: second.id }, popup)).run.status, 'cancelled');
   assert.equal((await readState()).bundle, undefined);
   assert.deepEqual(await takeBundle(secondPage), {});
+  env.fhTabs = [];
   const third = await deliver();
   await collect();
   assert.equal((await send({ type: 'cancel', broker: 'myinvestor', runId: third.id }, popup)).run.status, 'delivered');
@@ -312,6 +325,7 @@ test('going to Financial Hub reopens the page of a waiting read and only focuses
   const other = { id: FH_TAB_ID, url, active: true, windowId: 1 };
   env.fhTabs = [other];
   await deliver();
+  await openHeld();
   const [, own] = env.fhTabs;
   await send({ type: 'open-delivery', broker: 'myinvestor' }, popup);
   assert.deepEqual(env.updated, [{ tabId: own.id, active: true, url }]);
@@ -562,6 +576,7 @@ test('a read started from app.financial-hub.es stays there, whatever is opened m
   await announce(web);
   assert.equal(await destination(), DEFAULT_ORIGIN);
   await send({ type: 'collected', runId: run.id, ok: true, bundle: valid }, brokerTab);
+  await openHeld();
   assert.deepEqual(env.created, [`${appImport}&modo=nueva`]);
   const own = await deliveryPage();
   // The same page of the other site, even in the read's own tab, gets nothing.
@@ -651,18 +666,51 @@ test('a read is uploaded and confirmed only in its own tab; if it is gone nothin
     return () => send({ type: 'collected', runId: run.id, ok: true, bundle: valid }, brokerTab);
   };
 
-  // Closed while reading: nothing is sent or opened until the user says so.
+  // Closed while reading, while it says who is signed in, or while it uploads: whatever failed,
+  // nothing is opened and no other tab gets the bundle until the user says so.
+  const close = () => (env.fhTabs = [other]);
+  const answered = env.bridgeResponder;
+  for (const moment of ['reading', 'status', 'upload-import']) {
+    const finish = await start();
+    if (moment === 'reading') close();
+    env.bridgeResponder = (message, tabId) => {
+      const answer = answered(message, tabId);
+      if (message.action !== moment) return answer;
+      close();
+      throw new Error('The message port closed before a response was received.');
+    };
+    await finish();
+    const run = await readState();
+    assert.deepEqual([run.status, run.hold, run.bundle], ['waiting', 'closed', valid], moment);
+    assert.match(run.lines.at(-1), /donde empezaste se ha cerrado/);
+    assert.deepEqual([env.created, env.updated], [[], []], moment);
+    assert.equal(calls.some(([, tabId]) => tabId !== own.id), false, moment);
+    assert.deepEqual(await takeBundle({ tab: { id: other.id }, frameId: 0, origin: DEFAULT_ORIGIN, url: importUrlOf(PORTFOLIO_A) }), {});
+    await send({ type: 'open-delivery', broker: 'myinvestor' }, popup);
+    assert.deepEqual([env.created, env.updated], [[importUrlOf(PORTFOLIO_A)], []], moment);
+    assert.equal((await collect()).bundle, valid);
+  }
+
+  // Closed just as its import page was about to load in it.
   let finish = await start();
-  env.fhTabs = [other];
+  env.bridgeResponder = () => ({ ok: true, data: { signedIn: false, portfolios: [] } });
+  const { update } = chrome.tabs;
+  chrome.tabs.update = async () => {
+    close();
+    throw new Error('No tab with id');
+  };
   await finish();
-  let run = await readState();
-  assert.equal(run.status, 'waiting');
-  assert.match(run.lines.at(-1), /donde empezaste se ha cerrado/);
-  assert.deepEqual([calls, env.created, env.updated], [[], [], []]);
+  chrome.tabs.update = update;
+  assert.deepEqual([(await readState()).hold, env.created], ['closed', []]);
+
+  // Still there after a failure: its own tab takes it, and only that one.
+  finish = await start();
+  await finish();
+  assert.deepEqual([env.created, env.updated.map(({ tabId, url }) => [tabId, url])], [[], [[own.id, importUrlOf(PORTFOLIO_A)]]]);
   assert.deepEqual(await takeBundle({ tab: { id: other.id }, frameId: 0, origin: DEFAULT_ORIGIN, url: importUrlOf(PORTFOLIO_A) }), {});
-  await send({ type: 'open-delivery', broker: 'myinvestor' }, popup);
-  assert.deepEqual([env.created, env.updated], [[importUrlOf(PORTFOLIO_A)], []]);
   assert.equal((await collect()).bundle, valid);
+  own.url = `${DEFAULT_ORIGIN}/carteras`;
+  env.bridgeResponder = answered;
 
   // Closed with the preview on screen: it is not confirmed elsewhere, and the review opens apart.
   finish = await start();
@@ -673,7 +721,7 @@ test('a read is uploaded and confirmed only in its own tab; if it is gone nothin
   assert.equal(refused.ok, false);
   assert.match(refused.error, /donde empezaste se ha cerrado/);
   assert.equal(calls.length, 2);
-  run = await readState();
+  const run = await readState();
   assert.equal(run.status, 'preview');
   await send({ type: 'open-run', broker: 'myinvestor', runId: run.id }, popup);
   assert.deepEqual([env.created, env.updated], [[`${DEFAULT_ORIGIN}/carteras/importar?sesion=7`], []]);

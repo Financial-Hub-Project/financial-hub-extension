@@ -271,7 +271,7 @@ function render(run) {
   const site = siteName(run.origin);
   $('review-link').textContent = `Revisar en ${site}`;
   $('open-portfolio').textContent = `Ver cartera en ${site}`;
-  $('open-delivered').textContent = run.lostTab ? `Abrir ${site}` : `Ir a ${site}`;
+  $('open-delivered').textContent = run.hold ? `Abrir ${site}` : `Ir a ${site}`;
 
   // Inline preview card when clean update is ready to apply.
   const isPreview = run.status === 'preview' && Boolean(run.preview);
