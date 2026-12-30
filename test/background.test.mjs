@@ -567,6 +567,12 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
   posted.length = later.length = 0;
   runtimeListener({ type: 'fh-bridge', origin: DEFAULT_ORIGIN, action: 'upload-import', payload: {} }, null, () => {});
   assert.deepEqual([posted.length, later.length], [1, 1]);
+  // Financial Hub asks for the outcome for up to 75 seconds, plus its last reads.
+  later.length = 0;
+  runtimeListener({ type: 'fh-bridge', origin: DEFAULT_ORIGIN, action: 'apply-import', payload: {} }, null, (value) => (answer = value));
+  assert.ok(later[0].ms > 130_000);
+  later[0].run();
+  assert.equal(answer.silent, true);
 });
 
 // Two sites, one of them not public yet: a read must never end in the one the user did not start from.
@@ -693,6 +699,47 @@ test('the tab the extension opens to connect counts for the site where that same
 
   await open('https://app.financial-hub.es.evil.example/carteras');
   assert.equal(await destination(), DEFAULT_ORIGIN);
+});
+
+// «It could not be imported» makes people import again; the server may still be writing.
+test('a confirmation nobody answered is never a failure, and the popup is not blocked meanwhile', async () => {
+  const own = { id: 50, url: `${DEFAULT_ORIGIN}/carteras`, active: true, windowId: 1 };
+  const clean = { applyReady: true, blockingCount: 0, sessionId: '7', compilationHash: 'h', portfolioId: PORTFOLIO_A };
+  let confirm = null;
+  env.fhTabs = [own];
+  env.bridgeResponder = (message) => {
+    if (message.action === 'apply-import') return confirm();
+    return { ok: true, data: message.action === 'status' ? { signedIn: true, portfolios: [] } : clean };
+  };
+  await deliver('update', PORTFOLIO_A);
+  const press = () => send({ type: 'confirm-apply', broker: 'myinvestor' }, popup);
+
+  // While it goes on, the popup opens, says so, and nothing else can be done with that read.
+  let end = null;
+  confirm = () => new Promise((resolve, reject) => (end = { resolve, reject }));
+  const pending = press();
+  const during = await readState();
+  assert.ok(during.preview.confirmingAt);
+  assert.match((await press()).error, /Ya se está confirmando/);
+  assert.equal((await send({ type: 'cancel', broker: 'myinvestor', runId: during.id }, popup)).run.status, 'preview');
+  const start = { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode: 'new', from: '2026-08-10', to: '2026-11-07' };
+  assert.equal((await send(start, popup)).busy, true);
+  // Its tab is closed: whether it was written is not known.
+  end.reject(new Error('The message channel closed before a response was received.'));
+  const closed = await pending;
+  assert.deepEqual([closed.ok, closed.unknown, closed.error, closed.run.preview.unknown], [false, true, null, true]);
+
+  // Nor when it takes too long, or when the page itself cannot tell.
+  for (const answer of [{ ok: false, silent: true, error: 'x' }, { ok: false, errorCode: 'OUTCOME_UNKNOWN', error: 'x' }, undefined]) {
+    confirm = () => answer;
+    assert.equal((await press()).unknown, true);
+  }
+  // A «no» of the page is one, and leaves nothing in doubt.
+  confirm = () => ({ ok: false, error: 'La vista previa ha cambiado.' });
+  const refused = await press();
+  assert.deepEqual([refused.unknown, refused.error, refused.run.preview.unknown], [false, 'La vista previa ha cambiado.', false]);
+  confirm = () => ({ ok: true, data: { portfolioUrl: '/carteras/pf_1' } });
+  assert.equal((await press()).run.status, 'applied');
 });
 
 test('without its permission the app is never seen, named or used, even with its import page open', async () => {

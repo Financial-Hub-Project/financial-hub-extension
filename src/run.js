@@ -20,7 +20,7 @@ const MAX_TEXT = 300;
 /** Starts a read unless one is already running (the caller checks first that it is still alive) or
  * Financial Hub has not collected the last one, which a new read would replace. */
 export function begin(current, { id, broker, tabId, purpose, mode, range, origin, fhTabId = null, portfolioId = null }, now) {
-  if (current?.status === 'running') return { busy: true, run: current };
+  if (current?.status === 'running' || isConfirming(current, now)) return { busy: true, run: current };
   if (current?.status === 'waiting') return { waiting: true, run: current };
   return {
     run: {
@@ -123,6 +123,18 @@ export function previewed(run, preview, now) {
     updatedAt: now,
   };
 }
+
+/** Past this, a confirmation whose outcome never came back is not waited for any longer. */
+export const CONFIRM_MAX_MS = 160_000;
+
+/** Whether a preview is being confirmed right now, so nothing else can be done with it. */
+export const isConfirming = (run, now) =>
+  run?.status === 'preview' && Number.isFinite(run.preview?.confirmingAt) && now - run.preview.confirmingAt < CONFIRM_MAX_MS;
+
+/** A preview whose confirmation starts (`confirmingAt`), or ends without being applied. `unknown`: it
+ * may have been, and only the portfolio tells. */
+export const confirming = (run, now) => ({ ...run, preview: { ...run.preview, confirmingAt: now, unknown: false }, updatedAt: now });
+export const unconfirmed = (run, unknown, now) => ({ ...run, preview: { ...run.preview, confirmingAt: null, unknown }, updatedAt: now });
 
 /** Transitions a previewed read into applied once Financial Hub confirms the import. */
 export function applied(run, { portfolioUrl = '/carteras' }, now) {

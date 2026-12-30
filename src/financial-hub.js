@@ -15,6 +15,9 @@ const HERE = 'financial-hub:extension-here';
 const EXT_REQUEST = 'financial-hub:ext-request';
 const EXT_RESPONSE = 'financial-hub:ext-response';
 const BRIDGE_TIMEOUT_MS = 45_000;
+/** Confirming takes as long as the page needs to know the outcome: it asks until the API, which gives
+ * itself 60 seconds, can no longer write the import. */
+const CONFIRM_TIMEOUT_MS = 150_000;
 /** A page that is still starting misses what it is asked. Only `status`, which writes nothing, is
  * asked again (at these times) and given up sooner: the popup waits for it. */
 const STATUS_AGAIN_MS = [1000, 3000, 7000];
@@ -104,8 +107,9 @@ chrome.runtime.onMessage.addListener((message, _sender, reply) => {
   const isStatus = message.action === 'status';
   const timers = [
     setTimeout(
-      () => done({ ok: false, error: 'Financial Hub no respondió a tiempo.' }),
-      isStatus ? STATUS_TIMEOUT_MS : BRIDGE_TIMEOUT_MS,
+      // Not an answer of the page: what it was doing may still go on.
+      () => done({ ok: false, silent: true, error: 'Financial Hub no respondió a tiempo.' }),
+      isStatus ? STATUS_TIMEOUT_MS : message.action === 'apply-import' ? CONFIRM_TIMEOUT_MS : BRIDGE_TIMEOUT_MS,
     ),
     ...(isStatus ? STATUS_AGAIN_MS : []).map((ms) => setTimeout(ask, ms)),
   ];

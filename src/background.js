@@ -18,7 +18,8 @@ import {
   APP_ORIGIN, DEFAULT_ORIGIN, FH_ORIGINS, fromImportPage, importOrigin, isImportUrl, localOrigin, originMatchPattern, originUrl, sameOrigin, siteName,
 } from './origins.js';
 import {
-  applied, begin, cancelled, delivered, failed, handed, previewed, progressed, saved, settle, signaturePrompt, waiting,
+  applied, begin, cancelled, confirming, delivered, failed, handed, isConfirming, previewed, progressed, saved, settle, signaturePrompt,
+  unconfirmed, waiting,
 } from './run.js';
 import { fetchVersionStatus, safeDownloadUrl, VERSION_CACHE_MS } from './version.js';
 
@@ -279,17 +280,21 @@ async function readOfPage(sender, matches) {
 }
 
 /** Sends a bridge request to an open tab of a Financial Hub site, which refuses it if it is no
- * longer there, and normalizes its response. */
+ * longer there, and normalizes its response. `unknown`: it was sent and nobody said how it ended (the
+ * tab was closed or reloaded, it took too long, or the page itself cannot tell). */
 async function bridgeCall(tabId, origin, action, payload = {}) {
   try {
     const answer = await chrome.tabs.sendMessage(tabId, { type: 'fh-bridge', origin, action, payload });
     if (!answer || answer.ok === false || (answer.ok === undefined && answer.error)) {
-      return { ok: false, error: answer?.error ?? 'No se pudo conectar con Financial Hub.' };
+      const unknown = !answer || answer.silent === true || answer.errorCode === 'OUTCOME_UNKNOWN';
+      return { ok: false, unknown, error: answer?.error ?? 'No se pudo conectar con Financial Hub.' };
     }
     const data = answer.data && typeof answer.data === 'object' ? answer.data : answer;
     return { ok: true, data };
   } catch (error) {
-    return { ok: false, error: String(error?.message ?? error) };
+    const text = String(error?.message ?? error);
+    // Only this one means that no script was there to take it.
+    return { ok: false, unknown: !text.includes('Receiving end does not exist'), error: text };
   }
 }
 
@@ -372,7 +377,12 @@ const handlers = {
     const run = !sender.tab && broker ? await readRun(broker.id) : null;
     if (!run || run.id !== message.runId) return { ok: false };
     if (!(await canReach(originOf(run)))) return { ok: false, access: false };
-    const path = run.status === 'applied' ? run.portfolioUrl : (run.reviewUrl ?? '/carteras/importar');
+    const path =
+      run.status === 'applied'
+        ? run.portfolioUrl
+        : message.portfolio && run.preview
+          ? `/carteras/${encodeURIComponent(run.preview.portfolioId)}`
+          : (run.reviewUrl ?? '/carteras/importar');
     const url = originUrl(originOf(run), path);
     await showForRead(run, url);
     return { ok: true, url };
@@ -463,6 +473,7 @@ const handlers = {
     const run = await readRun(broker.id);
     if (!run) return { ok: true, run: null };
     if (run.id !== message.runId || !['running', 'waiting', 'preview'].includes(run.status)) return { ok: true, run };
+    if (isConfirming(run, Date.now())) return { ok: false, run };
     if (run.status === 'running') {
       await chrome.tabs.sendMessage(run.tabId, { type: 'collect-cancel', runId: run.id }).catch(() => {});
     }
@@ -471,31 +482,38 @@ const handlers = {
     return { ok: true, run: next };
   },
 
-  /** From the popup: applies a clean previewed import directly through the Financial Hub bridge. */
+  /** From the popup: confirms a clean previewed import through the Financial Hub bridge. It can take
+   * over a minute, so only its two ends wait for the other messages (`UNQUEUED`): meanwhile the popup
+   * can be closed and opened again, and the read says it is being confirmed. */
   async 'confirm-apply'(message, sender) {
     const broker = brokerById(message.broker);
     if (sender.tab || !broker) return { ok: false, error: 'Solicitud no válida.' };
-    const run = await readRun(broker.id);
-    if (!run || run.status !== 'preview' || !run.preview || (message.runId && run.id !== message.runId)) {
-      return { ok: false, error: 'No hay ninguna vista previa pendiente de confirmar.' };
-    }
-    const origin = originOf(run);
-    const fhTab = await tabOfRead(run);
-    if (!fhTab) {
-      return {
-        ok: false,
-        error: `La pestaña de ${siteName(origin)} donde empezaste se ha cerrado o ya no está allí. Pulsa «Revisar» para confirmar la importación allí.`,
-      };
-    }
+    const begun = await serial(async () => {
+      const run = await readRun(broker.id);
+      if (!run || run.status !== 'preview' || !run.preview || (message.runId && run.id !== message.runId))
+        return { error: 'No hay ninguna vista previa pendiente de confirmar.' };
+      if (isConfirming(run, Date.now())) return { error: 'Ya se está confirmando: espera a que termine.' };
+      const fhTab = await tabOfRead(run);
+      if (!fhTab)
+        return {
+          error: `La pestaña de ${siteName(originOf(run))} donde empezaste se ha cerrado o ya no está allí. Pulsa «Revisar» para confirmar la importación allí.`,
+        };
+      await writeRun(confirming(run, Date.now()));
+      return { run, fhTab };
+    });
+    if (begun.error) return { ok: false, error: begun.error };
+    const { run, fhTab } = begun;
     const { sessionId, compilationHash, portfolioId } = run.preview;
-    const res = await bridgeCall(fhTab.id, origin, 'apply-import', { sessionId, compilationHash, portfolioId });
-    if (!res.ok) {
-      return { ok: false, error: res.error || 'No se pudo aplicar la importación en Financial Hub.' };
-    }
-    const portfolioUrl = applyAnswer(res.data).portfolioUrl ?? `/carteras/${portfolioId}`;
-    const next = applied(run, { portfolioUrl }, Date.now());
-    await writeRun(next);
-    return { ok: true, run: next };
+    const res = await bridgeCall(fhTab.id, originOf(run), 'apply-import', { sessionId, compilationHash, portfolioId });
+    return serial(async () => {
+      const now = await readRun(broker.id);
+      if (now?.id !== run.id || now.status !== 'preview') return { ok: res.ok, run: now };
+      const next = res.ok
+        ? applied(now, { portfolioUrl: applyAnswer(res.data).portfolioUrl ?? `/carteras/${portfolioId}` }, Date.now())
+        : unconfirmed(now, res.unknown, Date.now());
+      await writeRun(next);
+      return res.ok ? { ok: true, run: next } : { ok: false, unknown: res.unknown, error: res.unknown ? null : res.error, run: next };
+    });
   },
 
   /** From the popup: the broker's last read. */
@@ -646,9 +664,12 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (change.status) void serial(() => followOpened(tabId, change.status, url)).catch(() => {});
 });
 
+/** Handlers that queue their own steps, because the rest of them takes long. */
+const UNQUEUED = new Set(['confirm-apply']);
+
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const handler = Object.hasOwn(handlers, message?.type ?? '') ? handlers[message.type] : null;
   if (!handler || sender.id !== chrome.runtime.id) return false;
-  serial(() => handler(message, sender)).then(reply, (error) => reply({ ok: false, error: String(error?.message ?? error) }));
+  (UNQUEUED.has(message.type) ? handler(message, sender) : serial(() => handler(message, sender))).then(reply, (error) => reply({ ok: false, error: String(error?.message ?? error) }));
   return true;
 });

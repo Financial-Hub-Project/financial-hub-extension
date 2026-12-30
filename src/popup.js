@@ -9,7 +9,7 @@ import { matchExploreChecklist, MYINVESTOR_EXPLORE_CHECKLIST, readRecording, sta
 import { DEFAULT_NEW_FROM, OVERLAP_DAYS, rangeFor, showDay, todayOf } from './modes.js';
 import { APP_ORIGIN, sameOrigin, siteName } from './origins.js';
 import { apiMap, failureReport } from './report.js';
-import { signaturePrompt } from './run.js';
+import { isConfirming, signaturePrompt } from './run.js';
 
 const $ = (id) => document.getElementById(id);
 const today = todayOf();
@@ -60,10 +60,16 @@ function save(name, text) {
   URL.revokeObjectURL(url);
 }
 
-function selectedPortfolio() {
-  if (!fhState.connected || !fhState.signedIn || !fhState.portfolios.length) return null;
-  const id = $('portfolio').value;
-  return fhState.portfolios.find((item) => String(item.id) === String(id)) ?? fhState.portfolios[0] ?? null;
+const listed = () => (fhState.connected && fhState.signedIn ? fhState.portfolios : []);
+
+/** The portfolio the selector shows, which is the only one ever sent. */
+const selectedPortfolio = () => listed().find((item) => String(item.id) === $('portfolio').value) ?? null;
+
+/** Why what the selector shows cannot be read for, or null. Without portfolios to choose, nothing is
+ * shown and the import page asks for one. */
+function unusableChoice() {
+  if (currentMode !== 'update' || selectedPortfolio() || (!listed().length && !$('portfolio').value)) return null;
+  return $('portfolio').value ? 'Esa cartera ya no está en Financial Hub: elige otra.' : 'Elige la cartera que quieres actualizar.';
 }
 
 function renderFhHeader() {
@@ -100,7 +106,7 @@ function populatePortfolios() {
   const select = $('portfolio');
   const previous = select.value;
   select.replaceChildren();
-  const list = fhState.connected && fhState.signedIn ? fhState.portfolios : [];
+  const list = listed();
   $('portfolio-group').hidden = list.length === 0;
   for (const portfolio of list) {
     const option = document.createElement('option');
@@ -120,7 +126,16 @@ function holdPortfolio(run) {
   const held = run?.status === 'preview' ? run.preview : null;
   select.disabled = Boolean(held);
   $('tab-new').disabled = Boolean(held);
-  if (!held) return;
+  if (!held) {
+    // The one just released may not be among them. The browser would move on to the first by itself:
+    // none is left chosen, and the user picks.
+    const gone = !selectedPortfolio();
+    for (const option of [...select.options]) if (!listed().some((item) => String(item.id) === option.value)) option.remove();
+    if (gone) select.selectedIndex = -1;
+    $('portfolio-group').hidden = !listed().length;
+    return;
+  }
+  $('portfolio-group').hidden = false;
   const id = String(held.portfolioId);
   if (![...select.options].some((option) => option.value === id)) {
     const option = document.createElement('option');
@@ -136,6 +151,8 @@ function currentRange() {
   const manual = $('use-manual-date').checked;
   const manualValue = $('manual-date').value;
   const portfolio = selectedPortfolio();
+  const unusable = unusableChoice();
+  if (unusable) return { mode: currentMode, error: unusable };
   return {
     mode: currentMode,
     portfolioId: currentMode === 'update' ? (portfolio?.id ? String(portfolio.id) : null) : null,
@@ -323,8 +340,15 @@ function render(run) {
     const { portfolioId, portfolioName } = run.preview;
     $('preview-site').textContent =
       `Se añade a «${portfolioName ?? `Cartera ${portfolioId}`}», en ${new URL(run.origin).host}.`;
-    $('confirm-apply').disabled = false;
-    $('confirm-apply').textContent = 'Confirmar y actualizar cartera';
+    const busy = isConfirming(run, Date.now());
+    const unknown = !busy && (run.preview.unknown || Number.isFinite(run.preview.confirmingAt));
+    $('preview-outcome').hidden = !busy && !unknown;
+    $('preview-outcome').textContent = busy
+      ? 'Confirmando. Puede tardar más de un minuto; puedes cerrar esta ventana, pero no la pestaña de Financial Hub.'
+      : 'No sabemos si se ha importado. Mira la cartera antes de repetir; si vuelves a confirmar, no se importa dos veces.';
+    $('see-portfolio').hidden = !unknown;
+    for (const id of ['confirm-apply', 'review-link', 'discard-preview']) $(id).disabled = busy;
+    $('confirm-apply').textContent = busy ? 'Confirmando…' : unknown ? 'Volver a confirmar' : 'Confirmar y actualizar cartera';
   }
 
   // Applied confirmation card.
@@ -494,17 +518,18 @@ $('confirm-apply').addEventListener('click', async () => {
   if (!shown || shown.status !== 'preview') return;
   notice(null);
   $('confirm-apply').disabled = true;
-  $('confirm-apply').textContent = 'Aplicando…';
   const answer = await chrome.runtime
     .sendMessage({ type: 'confirm-apply', broker: shown.broker, runId: shown.id })
-    .catch((error) => ({ ok: false, error: String(error?.message ?? error) }));
-  if (!answer?.ok) {
-    notice(answer?.error ?? 'No se pudo aplicar la actualización en Financial Hub.');
-    $('confirm-apply').disabled = false;
-    $('confirm-apply').textContent = 'Confirmar y actualizar cartera';
-    return;
-  }
+    .catch(() => null);
+  // Without an answer the read itself says how it is (`storage.onChanged`, or on reopening).
+  if (!answer) return;
+  if (answer.error) notice(answer.error);
+  if (!answer.run) return render(shown);
   render(answer.run);
+});
+
+$('see-portfolio').addEventListener('click', () => {
+  sendAbout(shown, { type: 'open-run', broker: shown?.broker, runId: shown?.id, portfolio: true });
 });
 
 $('review-link').addEventListener('click', () => {

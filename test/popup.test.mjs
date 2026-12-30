@@ -21,7 +21,7 @@ function exercisePopup(scenario) {
     tabs: { query: async () => [{ id: 7, url: scenario === 'app' ? 'https://app.financial-hub.es/carteras/importar?broker=myinvestor' : 'https://newapp.myinvestor.es/' }], sendMessage: async () => ({}) },
     storage: { onChanged: { addListener() {} } },
     action: { setBadgeText: async () => {} },
-    permissions: { contains: async () => access, request: async (asked) => { calls.push(asked); return (access = scenario === 'preview' || calls.length > 1); } },
+    permissions: { contains: async () => access, request: async (asked) => { calls.push(asked); return (access = ['preview', 'unsure'].includes(scenario) || calls.length > 1); } },
     scripting: { executeScript: async () => [] },
     runtime: {
       async sendMessage(message) {
@@ -31,9 +31,10 @@ function exercisePopup(scenario) {
           families: ['cash', 'funds'].map((family) => ({ family, importedThrough: daysAgo(10) })) } }, { id: 'other', name: 'Cuenta B', coverage: null }] };
         if (message.type === 'status' && scenario === 'waiting') return { run: { id: 'r1', broker: 'myinvestor',
           status: 'waiting', startedAt: Date.now(), updatedAt: Date.now(), lines: ['A la espera'], bundle: '{}' } };
-        if (message.type === 'status' && scenario === 'preview') return { run: { id: 'r1', broker: 'myinvestor',
+        if (message.type === 'status' && (scenario === 'preview' || scenario === 'gone' || scenario === 'unsure')) return { run: { id: 'r1', broker: 'myinvestor',
           status: 'preview', origin: 'https://app.financial-hub.es', startedAt: Date.now(), updatedAt: Date.now(), lines: [],
-          preview: { counts: { create: 1 }, portfolioId: 'other', portfolioName: 'Cuenta B' } } };
+          preview: { counts: { create: 1 }, portfolioName: scenario === 'gone' ? 'Cuenta C' : 'Cuenta B',
+            portfolioId: scenario === 'gone' ? 'gone' : 'other', unknown: scenario === 'unsure' } } };
         if (['open-delivery', 'cancel', 'open-run', 'open-fh'].includes(message.type)) {
           calls.push(message);
           return message.type === 'cancel' ? { run: { id: 'r1', broker: 'myinvestor', status: 'cancelled', startedAt: Date.now(), lines: [] } } : {};
@@ -64,9 +65,39 @@ function exercisePopup(scenario) {
       return;
     }
     // Nobody hears of the app before being on it (a read started there says so by itself).
-    check(scenario === 'preview' || !document.body.innerText.includes('app.financial-hub'), 'the app is named');
+    check(['preview', 'gone', 'unsure'].includes(scenario) || !document.body.innerText.includes('app.financial-hub'), 'the app is named');
     check(!button('controls').hidden && !sync.hidden, 'MyInvestor controls missing');
     check(sync.disabled === blocked && !download.disabled, 'incorrect initial version gate');
+    if (scenario === 'unsure') {
+      await scheduler.yield();
+      check(button('preview-outcome').textContent.includes('No sabemos si se ha importado') && !button('see-portfolio').hidden, 'an unknown outcome is not told');
+      check(!button('confirm-apply').disabled && button('confirm-apply').textContent === 'Volver a confirmar', 'it cannot be confirmed again');
+      button('see-portfolio').click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      check(calls.at(-1).type === 'open-run' && calls.at(-1).portfolio === true, 'the portfolio is not opened');
+      document.documentElement.dataset.passed = 'yes';
+      return;
+    }
+    if (scenario === 'gone') {
+      // The portfolio of the preview is no longer listed. Once discarded, what is shown is what is sent.
+      await scheduler.yield();
+      const select = button('portfolio');
+      check(select.value === 'gone' && select.selectedOptions[0].textContent === 'Cuenta C', 'the held portfolio is not shown');
+      sync.click();
+      check(starts.length === 0, 'reads for another portfolio than the one shown');
+      button('discard-preview').click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      sync.click();
+      const shown = select.selectedOptions[0]?.textContent ?? '';
+      check(starts.length === 0, `shows «${shown}» and reads for ${starts[0]?.portfolioId}`);
+      check(!button('notice').hidden && button('notice').textContent.includes('Elige la cartera'), 'does not ask to choose');
+      select.value = 'demo';
+      select.dispatchEvent(new Event('change'));
+      sync.click();
+      check(starts[0]?.portfolioId === 'demo', 'cannot start with the one chosen');
+      document.documentElement.dataset.passed = 'yes';
+      return;
+    }
     if (scenario === 'preview') {
       await scheduler.yield();
       // The header offers financial-hub.es for the next read; this one is confirmed where it was started.
@@ -164,7 +195,7 @@ test('MyInvestor popup starts sync and download, respects version blocks and unk
   mkdirSync('.scratch', { recursive: true });
   const profile = mkdtempSync(resolve('.scratch/popup-'));
   try {
-    for (const suffix of ['', '?scenario=blocked', '?scenario=unknown', '?scenario=waiting', '?scenario=preview', '?scenario=app']) {
+    for (const suffix of ['', '?scenario=blocked', '?scenario=unknown', '?scenario=waiting', '?scenario=preview', '?scenario=gone', '?scenario=unsure', '?scenario=app']) {
       const result = await Bun.$`${chrome} --headless --disable-background-networking --no-first-run --user-data-dir=${profile} --virtual-time-budget=3000 --dump-dom ${new URL(action.default_popup + suffix, server.url)}`.quiet();
       const tag = result.text().match(/<html[^>]*>/)?.[0];
       expect(tag).not.toContain('data-failure');

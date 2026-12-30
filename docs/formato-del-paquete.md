@@ -62,7 +62,10 @@ anterior a la 0.4.0, que solo entrega en `financial-hub.es`, o aún no le ha dad
 
 Confirmar desde el popup (`apply-import`) dice qué se confirma: la revisión (`sessionId`), la cartera
 (`portfolioId`) y la vista previa que se enseñó (`compilationHash`). Si algo no coincide, no se
-importa nada y hay que revisarlo en la página.
+importa nada y hay que revisarlo en la página. Si se pierde la respuesta, la página pregunta
+por la importación hasta que la API ya no puede escribirla (hasta 75 segundos). Si ni así se sabe,
+contesta `OUTCOME_UNKNOWN`: el popup no dice que ha fallado, manda a mirar la cartera y deja confirmar
+otra vez, que no importa dos veces.
 
 ## MyInvestor (`financial-hub/myinvestor-api`, version 2)
 
