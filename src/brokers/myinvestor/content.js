@@ -7,7 +7,6 @@
 const API = 'https://api.myinvestor.es';
 const FORMAT = 'financial-hub/myinvestor-api';
 const DAY_MS = 86_400_000;
-const RECENT_DAYS = 90;
 const SIGNATURE_POLL_MS = 3000;
 // The popup tells the user they have 5 minutes (signaturePrompt in run.js).
 const SIGNATURE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -15,7 +14,10 @@ const SIGNATURE_TIMEOUT_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 60_000;
 /** Bounded retries for transient network errors, 429 and 5xx on idempotent GET calls. */
 const RETRY_DELAYS_MS = [400, 1200];
-const { checkAccounts, checkComplete, dateWindows, readPages, readWindows, requireList } = globalThis.fhLists;
+/** Approvals on the phone that one cash account may ask for. One is known to cover its first request;
+ * whether it covers the following ones is not, and asking for more is the user's call. */
+const MAX_SIGNATURES = 1;
+const { checkAccounts, dateWindows, readCash, readPages, readWindows, requireList, RECENT_DAYS, USE_FILES } = globalThis.fhLists;
 
 class CancelledError extends Error {
   constructor() {
@@ -24,6 +26,8 @@ class CancelledError extends Error {
     this.cancelled = true;
   }
 }
+
+class SessionError extends Error {}
 
 const checkCancelled = (signal) => {
   if (signal?.aborted) throw new CancelledError();
@@ -132,7 +136,7 @@ async function call(path, init = {}, runSignal = null) {
 
     if (response.status === 401) {
       linked.cleanup();
-      throw new Error('La sesión de MyInvestor ha caducado. Recarga la página y vuelve a intentarlo.');
+      throw new SessionError('La sesión de MyInvestor ha caducado. Recarga la página y vuelve a intentarlo.');
     }
 
     if (attempt < maxRetries && (response.status === 429 || (response.status >= 500 && response.status <= 599))) {
@@ -286,19 +290,8 @@ function normalizePositions(data, capturedAt) {
   return normalized;
 }
 
-/**
- * Cash movements of one account. Within the last 90 days MyInvestor answers at once; a longer
- * range needs the user's approval in the MyInvestor app (PSD2): the request is sent to the phone,
- * approved there, and repeated with its signature id. One request covers the whole range, so a
- * long range asks for one signature per cash account. Returns the response with its body.
- */
-async function flows(accountUuid, from, to, log, { index, total, signal }) {
-  const path = `/account/api/v3/account/${accountUuid}/flows?dateFrom=${from}&dateTo=${to}`;
-  const first = await call(path, {}, signal);
-  if (first.status === 200) return first;
-  if (first.status !== 202 || !first.data?.signatureRequestId)
-    throw new Error(`MyInvestor respondió ${first.status} al pedir los movimientos`);
-  const id = first.data.signatureRequestId;
+/** Sends a signature request to the phone and waits until the user approves it there. */
+async function approve(id, log, { index, total, signal }) {
   if (!document.documentElement.dataset.fhDevice)
     throw new Error('Navega un momento por MyInvestor y vuelve a intentarlo (falta el dispositivo).');
   const sent = await call(`/signature/api/v3/signature/${id}?method=INAPP`, { method: 'POST' }, signal);
@@ -313,15 +306,54 @@ async function flows(accountUuid, from, to, log, { index, total, signal }) {
     const status = state.data?.status;
     if (status === 'COMPLETE') {
       log(`Firma aprobada: leyendo los movimientos${suffix}…`, { phase: 'cash', current: index, total });
-      break;
+      return;
     }
     if (status && /REJECT|CANCEL|EXPIRE|ERROR/i.test(status))
       throw new Error('La firma se rechazó o caducó.');
     if (Date.now() > deadline) throw new Error('No se aprobó la firma a tiempo.');
   }
-  const signed = await call(path, { headers: { 'x-signature-id': id } }, signal);
-  if (signed.status !== 200) throw new Error('MyInvestor no devolvió los movimientos firmados');
-  return signed;
+}
+
+/**
+ * Reads the cash movements of one account, one range per call. Within the last 90 days MyInvestor
+ * answers at once; an older range needs the user's approval in the MyInvestor app (PSD2): the
+ * request is sent to the phone, approved there, and repeated with its signature id. That id is
+ * tried on the account's next ranges too. `used` counts requests and approvals.
+ */
+function cashReader(accountUuid, to, log, used, step) {
+  const { signal } = step;
+  let signature = null;
+  let approvals = 0;
+
+  /** A later range with the signature already approved, or null when MyInvestor does not take it. */
+  const reuse = async (path) => {
+    try {
+      const answer = await call(path, { headers: { 'x-signature-id': signature } }, signal);
+      return answer.status === 202 || (answer.status >= 400 && answer.status < 500) ? null : answer;
+    } catch (error) {
+      if (error instanceof SessionError) return null;
+      throw error;
+    }
+  };
+
+  return async (start, end) => {
+    const path = `/account/api/v3/account/${accountUuid}/flows?dateFrom=${start}&dateTo=${end}`;
+    used.requests += 1;
+    const old = daysBetween(start, to) > RECENT_DAYS - 1;
+    const answer = (old && signature && (await reuse(path))) || (await call(path, {}, signal));
+    if (answer.status === 200) return answer.body;
+    const id = answer.data?.signatureRequestId;
+    if (answer.status !== 202 || !id) throw new Error(`MyInvestor respondió ${answer.status} al pedir los movimientos`);
+    if (approvals >= MAX_SIGNATURES)
+      throw new Error(`MyInvestor pide otra firma para leer el resto del efectivo y la lectura se ha parado para no dejarlo a medias. ${USE_FILES}`);
+    await approve(id, log, step);
+    approvals += 1;
+    used.approvals += 1;
+    signature = id;
+    const signed = await call(path, { headers: { 'x-signature-id': id } }, signal);
+    if (signed.status !== 200) throw new Error('MyInvestor no devolvió los movimientos firmados');
+    return signed.body;
+  };
 }
 
 /** Matches a cash account to an existing securities account entry, or returns null for standalone. */
@@ -537,6 +569,7 @@ async function collect({ from: asked, to, history }, log, signal) {
   log(`${totalFundOrders} órdenes de fondos y ${totalStockOrders} de acciones leídas.`, { phase: 'orders-done' });
 
   let totalFlows = 0;
+  const used = { requests: 0, approvals: 0 };
   for (let i = 0; i < cashAccounts.length; i += 1) {
     checkCancelled(signal);
     const account = cashAccounts[i];
@@ -545,21 +578,28 @@ async function collect({ from: asked, to, history }, log, signal) {
       current: i + 1,
       total: cashAccounts.length,
     });
-    const { body, data } = await flows(account.accountUuid, from, to, log, {
-      index: i + 1,
-      total: cashAccounts.length,
+    const step = { index: i + 1, total: cashAccounts.length, signal };
+    const { flows, startBalance, endBalance } = await readCash({
+      from,
+      to,
       signal,
+      read: cashReader(account.accountUuid, to, log, used, step),
+      onMore: (said) =>
+        log(
+          said
+            ? 'MyInvestor avisa de que hay más movimientos: leyendo los siguientes…'
+            : 'La lista llega al máximo que devuelve MyInvestor: comprobando si hay más movimientos…',
+          { phase: 'cash', current: i + 1, total: cashAccounts.length },
+        ),
     });
-    const flowList = requireList(data?.flowList);
-    checkComplete(body, flowList.length);
-    totalFlows += flowList.length;
+    totalFlows += flows.length;
 
     const cashEntry = {
       currency: account.currency,
-      flows: flowList.map((flow) => pick(flow, FLOW_FIELDS)),
+      flows: flows.map((flow) => pick(flow, FLOW_FIELDS)),
     };
-    if (isFiniteNumber(data?.startBalance)) cashEntry.startBalance = data.startBalance;
-    if (isFiniteNumber(data?.endBalance)) cashEntry.endBalance = data.endBalance;
+    if (isFiniteNumber(startBalance)) cashEntry.startBalance = startBalance;
+    if (isFiniteNumber(endBalance)) cashEntry.endBalance = endBalance;
 
     const cashKind = classifyAccountKind(account);
     const target = findTargetAccount(account, cashKind, secEntries);
@@ -575,7 +615,7 @@ async function collect({ from: asked, to, history }, log, signal) {
       });
     }
   }
-  log(`${totalFlows} movimientos de efectivo leídos.`, { phase: 'cash-done' });
+  log(`${totalFlows} movimientos de efectivo leídos (${used.requests} peticiones, ${used.approvals} firmas).`, { phase: 'cash-done' });
 
   // Non-destructive probes for managed portfolios and pension plans (never fail the read).
   if (!probed.managedPortfolios) {

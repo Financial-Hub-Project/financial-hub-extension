@@ -4,7 +4,7 @@ import '../src/brokers/myinvestor/lists.js';
 
 // Data integrity: a long history read in pieces must keep every order exactly once. A gap between
 // windows, a duplicate at a boundary or a half-read list would reach the portfolio silently.
-const { dateWindows, readWindows, readPages, checkComplete } = globalThis.fhLists;
+const { dateWindows, readWindows, readPages, readCash } = globalThis.fhLists;
 const shift = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 const span = (from, to) => (Date.parse(to) - Date.parse(from)) / 86_400_000;
 
@@ -44,8 +44,6 @@ test('pages are followed only when the response confirms them, otherwise the rea
   await assert.rejects(readPages(paged(false)), /no devolvió la página 1/);
   await assert.rejects(readPages(async () => ({ payload: { data: ['a'], hasNext: true } })), /hasNext/);
   await assert.rejects(readPages(async () => ({ payload: { data: { content: [] } } })), /content/);
-  assert.throws(() => checkComplete({ payload: { data: { flowList: [{}], totalElements: 2 } } }, 1), /totalElements/);
-  assert.doesNotThrow(() => checkComplete({ payload: { data: { flowList: [{}] } } }, 1));
 });
 
 test('an empty answer is never taken for an empty list', async () => {
@@ -67,7 +65,9 @@ test('contradictory paging fails the read instead of returning part of a list', 
     readPages(async () => ({ totalElements: 1, payload: { data: ['a'], totalElements: 2 } })),
     /se contradice/,
   );
-  assert.throws(() => checkComplete({ payload: { data: { flowList: [{}], totalPages: 2 } } }, 1), /totalPages/);
+  const cash = (data) => readCash({ from: '2026-09-01', to: '2026-09-30', read: async () => ({ payload: { data } }) });
+  await assert.rejects(cash({ flowList: [], hasMoreResults: false, totalElements: 2 }), /se contradice/);
+  await assert.rejects(cash({ flowList: [], hasMoreResults: true }), /Inversis/);
 
   const sequence = (...pages) => {
     let at = 0;
