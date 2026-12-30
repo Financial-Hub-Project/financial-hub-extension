@@ -77,6 +77,8 @@ Financial Hub.
 - `src/brokers/<id>/hook.js` (opcional): un script en el mundo de la propia página, para valores que
   la web solo guarda en memoria (MyInvestor: la cabecera con el id del dispositivo). Mantenlo
   mínimo y no leas nunca secretos.
+- `src/origins.js`: los sitios que pueden recibir una lectura, escritos enteros y sin comodines.
+- `src/answers.js`: lo que contesta una página de Financial Hub, leído campo a campo.
 - `src/validate.js`: las comprobaciones del paquete (sobre común, forma de cada bróker, sin
   credenciales).
 - `src/explorer.js` y `src/report.js`: las herramientas para colaborar (mapa de la API e informe de
@@ -169,8 +171,10 @@ worker (`chrome://extensions` → la extensión → **Inspeccionar vistas: servi
 chrome.storage.local.set({ origin: 'http://localhost:3000' }); // volver: chrome.storage.local.remove('origin')
 ```
 
-Solo se aceptan `https://financial-hub.es` y `http://localhost` con cualquier puerto
-(`src/origins.js`); cualquier otro valor se ignora y la extensión vuelve a Financial Hub. El paquete
+Ese ajuste solo acepta `http://localhost` con cualquier puerto (`src/origins.js`); cualquier otro
+valor se ignora. Sin él, una lectura va a `https://financial-hub.es`, y a
+`https://app.financial-hub.es` solo si se empezó desde allí
+([a qué sitio va una lectura](docs/formato-del-paquete.md#a-qué-sitio-va-una-lectura)). El paquete
 de la tienda ([docs/chrome-web-store.md](docs/chrome-web-store.md)) no tiene acceso a `localhost`.
 
 ## Arreglar lo que falle

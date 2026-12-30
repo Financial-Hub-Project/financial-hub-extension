@@ -18,7 +18,7 @@ const MAX_TEXT = 300;
 
 /** Starts a read unless one is already running (the caller checks first that it is still alive) or
  * Financial Hub has not collected the last one, which a new read would replace. */
-export function begin(current, { id, broker, tabId, purpose, mode, range, portfolioId = null }, now) {
+export function begin(current, { id, broker, tabId, purpose, mode, range, origin, portfolioId = null }, now) {
   if (current?.status === 'running') return { busy: true, run: current };
   if (current?.status === 'waiting') return { waiting: true, run: current };
   return {
@@ -29,6 +29,8 @@ export function begin(current, { id, broker, tabId, purpose, mode, range, portfo
       purpose,
       mode,
       range,
+      /** The site the read was started for, the only one that may receive it. */
+      origin,
       portfolioId,
       status: 'running',
       awaitingSignature: false,

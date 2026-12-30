@@ -6,6 +6,7 @@
 import { BROKERS, brokerForUrl } from './brokers.js';
 import { matchExploreChecklist, MYINVESTOR_EXPLORE_CHECKLIST, readRecording, startRecording } from './explorer.js';
 import { DEFAULT_NEW_FROM, OVERLAP_DAYS, rangeFor, showDay, todayOf } from './modes.js';
+import { siteName } from './origins.js';
 import { apiMap, failureReport } from './report.js';
 import { signaturePrompt } from './run.js';
 
@@ -65,6 +66,7 @@ function selectedPortfolio() {
 }
 
 function renderFhHeader() {
+  const site = siteName(fhState.origin);
   $('fh-bar').hidden = false;
   $('fh-bar').className = '';
   if (fhState.connected && fhState.signedIn) {
@@ -72,19 +74,19 @@ function renderFhHeader() {
     const count = fhState.portfolios.length;
     $('fh-status-text').textContent =
       count === 1
-        ? `Conectado a Financial Hub · ${fhState.portfolios[0].name || '1 cartera detectada'}`
+        ? `Conectado a ${site} · ${fhState.portfolios[0].name || '1 cartera detectada'}`
         : count > 1
-          ? `Conectado a Financial Hub · ${count} carteras detectadas`
-          : 'Conectado a Financial Hub (sin carteras de MyInvestor aún)';
+          ? `Conectado a ${site} · ${count} carteras detectadas`
+          : `Conectado a ${site} (sin carteras de MyInvestor aún)`;
     $('open-fh').hidden = true;
   } else if (fhState.connected && !fhState.signedIn) {
     $('fh-bar').className = 'warn';
-    $('fh-status-text').textContent = 'Inicia sesión en Financial Hub para actualizar en 1 clic';
-    $('open-fh').textContent = 'Ir a Financial Hub';
+    $('fh-status-text').textContent = `Inicia sesión en ${site} para actualizar en 1 clic`;
+    $('open-fh').textContent = `Ir a ${site}`;
     $('open-fh').hidden = false;
   } else {
-    $('fh-status-text').textContent = 'Abre Financial Hub para actualizar en 1 clic';
-    $('open-fh').textContent = 'Abrir Financial Hub';
+    $('fh-status-text').textContent = `Abre ${site} para actualizar en 1 clic`;
+    $('open-fh').textContent = `Abrir ${site}`;
     $('open-fh').hidden = false;
   }
 }
@@ -332,6 +334,7 @@ async function start(purpose) {
       to: range.to,
       history: range.history,
       portfolioId: range.portfolioId,
+      origin: fhState.origin,
     })
     .catch((error) => ({ ok: false, error: String(error.message ?? error) }));
   if (answer?.busy) notice('Ya hay una lectura en curso: espera a que termine o cancélala.', 'warn');
@@ -356,7 +359,7 @@ $('version-update').addEventListener('click', () => {
 });
 
 $('open-fh').addEventListener('click', () => {
-  chrome.runtime.sendMessage({ type: 'open-fh' }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'open-fh', origin: fhState.origin }).catch(() => {});
 });
 
 if (broker) {
@@ -431,17 +434,17 @@ $('confirm-apply').addEventListener('click', async () => {
 
 $('review-link').addEventListener('click', () => {
   const path = shown?.preview?.reviewUrl || '/carteras/importar';
-  chrome.runtime.sendMessage({ type: 'open-fh', path }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'open-fh', origin: shown?.origin, path }).catch(() => {});
 });
 
 $('open-portfolio').addEventListener('click', () => {
   const path = shown?.portfolioUrl || '/carteras';
-  chrome.runtime.sendMessage({ type: 'open-fh', path }).catch(() => {});
+  chrome.runtime.sendMessage({ type: 'open-fh', origin: shown?.origin, path }).catch(() => {});
 });
 
 $('open-delivered').addEventListener('click', () => {
   const message = shown?.reviewUrl
-    ? { type: 'open-fh', path: shown.reviewUrl }
+    ? { type: 'open-fh', origin: shown.origin, path: shown.reviewUrl }
     : { type: 'open-delivery', broker: shown?.broker };
   chrome.runtime.sendMessage(message).catch(() => {});
 });

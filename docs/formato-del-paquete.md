@@ -16,6 +16,33 @@ Los valores llegan tal como los da el bróker (números como números JSON o cad
 como las marcas de tiempo ISO del bróker). Ninguna clave, en ningún nivel, puede ser una credencial
 (`token`, `authorization`, `password`, `cookie`…), y ningún valor puede parecer un token.
 
+## A qué sitio va una lectura
+
+Hay dos sitios de Financial Hub, con la misma cuenta y las mismas carteras. Los dos reciben el mismo
+paquete con los mismos mensajes; solo cambia el origen.
+
+| Se empezó… | Va a |
+| --- | --- |
+| Desde la página de importación de `https://app.financial-hub.es`, que sigue abierta | `https://app.financial-hub.es` |
+| Desde la pestaña que abrió el botón del popup, si Financial Hub la ha llevado allí | `https://app.financial-hub.es` |
+| De cualquier otra manera | `https://financial-hub.es` |
+
+Si hay páginas de importación de los dos, cuenta la última que se abrió. El sitio se fija al empezar
+la lectura (`origin`) y no cambia: comprobar la sesión, subir el paquete, revisar y confirmar ocurren
+allí, y una página del otro no recibe nada.
+
+Mensajes con la página, siempre de la ventana a sí misma y en su propio origen:
+
+| Mensaje | De → a | Qué es |
+| --- | --- | --- |
+| `financial-hub:import-ready` | página → extensión | La importación de ese `broker` está abierta y puede recibir un paquete |
+| `financial-hub:extension-here` | extensión → página | Respuesta a lo anterior: la extensión está y funciona, con su `version` (desde la 0.4.0) |
+| `financial-hub:myinvestor-api-bundle` | extensión → página | El paquete, como texto JSON, y el `runId` de su lectura |
+| `financial-hub:ext-request` y `ext-response` | extensión ↔ página | Con la sesión del usuario: `status`, `upload-import` y `apply-import` |
+
+Una página de `app.financial-hub.es` que no recibe `extension-here` no tiene extensión, o tiene una
+anterior a la 0.4.0, que solo entrega en `financial-hub.es`.
+
 ## MyInvestor (`financial-hub/myinvestor-api`, version 2)
 
 Se lee desde `newapp.myinvestor.es` a través de `api.myinvestor.es` con la sesión de la propia página.

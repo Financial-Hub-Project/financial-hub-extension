@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { beforeEach, test } from 'bun:test';
-import { DEFAULT_ORIGIN, allowedOrigin, fromImportPage, importOrigin, originMatchPattern, originUrl } from '../src/origins.js';
+import { APP_ORIGIN, DEFAULT_ORIGIN, allowedOrigin, fromImportPage, importOrigin, originMatchPattern, originUrl } from '../src/origins.js';
 import { safeDownloadUrl } from '../src/version.js';
 
 // The service worker runs here against an in-memory `chrome` and offline `fetch`: its message
@@ -64,8 +64,14 @@ globalThis.chrome = {
   storage: { session: env.session, local: env.local },
   tabs: {
     onUpdated: { addListener() {} },
-    async query() {
-      return env.fhTabs;
+    /** Like Chrome: only the tabs of the asked site, without its port. */
+    async query({ url }) {
+      return env.fhTabs.filter((tab) => tab.url.startsWith(url.slice(0, -2)));
+    },
+    async get(tabId) {
+      const found = env.fhTabs.find((tab) => tab.id === tabId);
+      if (!found) throw new Error('No tab with id');
+      return found;
     },
     async update(tabId, props) {
       env.updated.push({ tabId, ...props });
@@ -397,8 +403,9 @@ test('popup-only messages are refused from tabs, unknown messages ignored, and l
   assert.match(run.error, /token is a forbidden key/);
 });
 
-test('only Financial Hub and localhost are allowed import origins, safe navigation and downloadUrl stay allowlisted', () => {
+test('only the two sites of Financial Hub and localhost are allowed import origins, safe navigation and downloadUrl stay allowlisted', () => {
   assert.equal(allowedOrigin(DEFAULT_ORIGIN), true);
+  assert.equal(allowedOrigin(APP_ORIGIN), true);
   assert.equal(allowedOrigin('http://localhost'), true);
   assert.equal(allowedOrigin('http://localhost:3000'), true);
   for (const origin of [
@@ -407,6 +414,12 @@ test('only Financial Hub and localhost are allowed import origins, safe navigati
     'http://127.0.0.1:3000',
     'http://financial-hub.es',
     'https://www.financial-hub.es',
+    'https://app.financial-hub.es/',
+    'http://app.financial-hub.es',
+    'https://app.financial-hub.es:8443',
+    'https://x.app.financial-hub.es',
+    'https://app-financial-hub.es',
+    'https://*.financial-hub.es',
     'https://financial-hub.es/',
     'http://localhost:3000/carteras',
     'javascript:alert(1)',
@@ -430,17 +443,16 @@ test('only Financial Hub and localhost are allowed import origins, safe navigati
 });
 
 // Distribution: `http://localhost/*` stays in the published manifest for contributors, and is
-// exactly the developer origin allowed above; no other plain-HTTP or extra Financial Hub origin.
-test('the manifest grants Financial Hub only on its own origin and localhost with zero extra permissions', () => {
+// exactly the developer origin allowed above; no other plain-HTTP origin and no wildcard.
+test('the manifest grants Financial Hub only on its two sites and localhost with zero extra permissions', () => {
   const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
   const fhScript = manifest.content_scripts.find((entry) => entry.js.includes('src/financial-hub.js'));
-  assert.deepEqual(fhScript.matches, [`${DEFAULT_ORIGIN}/*`, 'http://localhost/*']);
+  assert.deepEqual(fhScript.matches, [`${DEFAULT_ORIGIN}/*`, `${APP_ORIGIN}/*`, 'http://localhost/*']);
+  assert.deepEqual(manifest.host_permissions, ['https://newapp.myinvestor.es/*', ...fhScript.matches]);
   assert.equal(fhScript.all_frames, undefined);
   // The import page announces itself once, when it mounts: a script loaded later would miss it.
   assert.equal(fhScript.run_at, 'document_start');
   assert.deepEqual(manifest.permissions, ['storage', 'activeTab', 'scripting']);
-  const plain = manifest.host_permissions.filter((pattern) => pattern.startsWith('http:'));
-  assert.deepEqual(plain, ['http://localhost/*']);
   assert.equal(manifest.externally_connectable, undefined);
   assert.equal(manifest.web_accessible_resources, undefined);
 });
@@ -471,7 +483,15 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
   });
 
   const replyPromise = new Promise((resolve) => {
-    const keptOpen = runtimeListener({ type: 'fh-bridge', action: 'status', payload: { broker: 'myinvestor' } }, null, resolve);
+    // The tab moved to another site after it was chosen: nothing of the request reaches that page.
+    let refused = null;
+    for (const origin of [APP_ORIGIN, undefined]) {
+      const kept = runtimeListener({ type: 'fh-bridge', origin, action: 'upload-import', payload: { bundle: valid } }, null, (answer) => (refused = answer));
+      assert.equal(kept, false);
+      assert.equal(refused.ok, false);
+    }
+    assert.equal(posted.length, 0);
+    const keptOpen = runtimeListener({ type: 'fh-bridge', origin: DEFAULT_ORIGIN, action: 'status', payload: { broker: 'myinvestor' } }, null, resolve);
     assert.equal(keptOpen, true);
   });
   assert.equal(posted.length, 1);
@@ -489,6 +509,114 @@ test('financial-hub.js relays fh-bridge requests over same-origin postMessage an
     fn({ source: fakeWindow, origin: DEFAULT_ORIGIN, data: { type: 'financial-hub:ext-response', requestId, ok: true, data: { signedIn: true, portfolios: [] } } });
   }
   assert.deepEqual(structuredClone(await replyPromise), { ok: true, data: { signedIn: true, portfolios: [] } });
+});
+
+// Two sites, one of them not public yet: a read must never end in the one the user did not start from.
+const appImport = `${APP_ORIGIN}/carteras/importar?broker=myinvestor`;
+const appTab = () => ({ id: FH_TAB_ID, url: appImport, active: true, windowId: 1 });
+/** The import page of a tab asks for a read, as its content script does when it opens. */
+const announce = (tab, broker = 'myinvestor') =>
+  send({ type: 'take-bundle', broker }, { tab: { id: tab.id }, frameId: 0, origin: new URL(tab.url).origin, url: tab.url });
+const destination = async () => (await send({ type: 'fh-status', broker: 'myinvestor' }, popup)).origin;
+
+test('a read goes to financial-hub.es unless the user comes from the import page of app.financial-hub.es', async () => {
+  const app = appTab();
+  env.fhTabs = [app];
+  // Having the app open is not starting there, nor is a page that asks for another broker.
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+  await announce(app, 'other');
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+  await deliver();
+  assert.equal(env.created.at(-1), `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`);
+  await collect();
+
+  // The user opens the import page there: the next read is its own, up to the review.
+  await announce(app);
+  assert.equal(await destination(), APP_ORIGIN);
+  // It left the import page, or was closed: back to the default.
+  app.url = `${APP_ORIGIN}/carteras`;
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+  app.url = appImport;
+  env.fhTabs = [];
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+
+  // The last import page opened wins.
+  const web = { id: 50, url: `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor`, active: false, windowId: 1 };
+  env.fhTabs = [app, web];
+  await announce(app);
+  await announce(web);
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+});
+
+test('a read started from app.financial-hub.es stays there, whatever is opened meanwhile', async () => {
+  const web = { id: 50, url: `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`, active: true, windowId: 1 };
+  const app = appTab();
+  env.fhTabs = [web, app];
+  await announce(app);
+  env.tabAnswer = { ok: true };
+  const { run } = await send(
+    { type: 'start', broker: 'myinvestor', tabId: TAB, purpose: 'sync', mode: 'new', from: '2026-08-10', to: '2026-11-07' },
+    popup,
+  );
+  assert.equal(run.origin, APP_ORIGIN);
+  await announce(web);
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+  await send({ type: 'collected', runId: run.id, ok: true, bundle: valid }, brokerTab);
+  assert.deepEqual(env.created, [`${appImport}&modo=nueva`]);
+  const own = await deliveryPage();
+  // The same page of the other site, even in the read's own tab, gets nothing.
+  assert.deepEqual(await takeBundle({ ...own, origin: DEFAULT_ORIGIN, url: own.url.replace(APP_ORIGIN, DEFAULT_ORIGIN) }), {});
+  assert.deepEqual(await takeBundle({ ...own, tab: { id: web.id }, origin: DEFAULT_ORIGIN, url: web.url }), {});
+  assert.equal((await collect(own)).bundle, valid);
+  assert.equal((await readState()).status, 'delivered');
+});
+
+test('the review and the confirmation of a read started from app.financial-hub.es happen there', async () => {
+  const web = { id: 50, url: `${DEFAULT_ORIGIN}/carteras`, active: true, windowId: 1 };
+  const other = { id: 51, url: `${APP_ORIGIN}/carteras`, active: true, windowId: 1 };
+  const app = appTab();
+  env.fhTabs = [web, other, app];
+  await announce(app);
+  const calls = [];
+  env.bridgeResponder = (message, tabId) => {
+    calls.push([message.action, message.origin, tabId]);
+    if (message.action === 'status') return { ok: true, data: { signedIn: true, portfolios: [] } };
+    if (message.action === 'apply-import') return { ok: true, data: { portfolioUrl: '/carteras/pf_1' } };
+    return { ok: true, data: { applyReady: true, blockingCount: 0, sessionId: '7', receiptId: '7', compilationHash: 'h', counts: { create: 1 } } };
+  };
+  await deliver('update', PORTFOLIO_A);
+  assert.equal((await readState()).status, 'preview');
+  const answer = await send({ type: 'confirm-apply', broker: 'myinvestor' }, popup);
+  assert.equal(answer.run.status, 'applied');
+  assert.deepEqual(calls, ['status', 'upload-import', 'apply-import'].map((action) => [action, APP_ORIGIN, FH_TAB_ID]));
+});
+
+test('the tab the extension opens to connect is followed to the site Financial Hub takes it to', async () => {
+  await send({ type: 'open-fh' }, popup);
+  assert.deepEqual(env.created, [`${DEFAULT_ORIGIN}/carteras`]);
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+  env.fhTabs[0].url = `${APP_ORIGIN}/carteras`;
+  assert.equal(await destination(), APP_ORIGIN);
+  env.fhTabs[0].url = 'https://app.financial-hub.es.evil.example/carteras';
+  assert.equal(await destination(), DEFAULT_ORIGIN);
+});
+
+test('an answer that does not say nothing blocks the import is never confirmed from the popup', async () => {
+  env.fhTabs = [{ id: FH_TAB_ID, url: `${DEFAULT_ORIGIN}/carteras`, active: true, windowId: 1 }];
+  const clean = { applyReady: true, blockingCount: 0, sessionId: '7', receiptId: '7', compilationHash: 'h' };
+  for (const [data, status] of [
+    [clean, 'preview'],
+    [{ ...clean, blockingCount: undefined }, 'delivered'],
+    [{ ...clean, applyReady: 'yes' }, 'delivered'],
+    [{ ...clean, compilationHash: { a: 1 } }, 'delivered'],
+    [{ ...clean, sessionId: 7 }, 'waiting'], // no review to open: the import page takes the bundle
+  ]) {
+    env.session.data.clear();
+    env.bridgeResponder = (message) =>
+      message.action === 'status' ? { ok: true, data: { signedIn: true, portfolios: [] } } : { ok: true, data };
+    await deliver('update', PORTFOLIO_A);
+    assert.equal((await readState()).status, status, JSON.stringify(data));
+  }
 });
 
 const PORTFOLIO_A = 'pf_0123456789abcdef0123456789abcdef';
@@ -527,6 +655,7 @@ async function handoffPage(url = importUrlOf(PORTFOLIO_A)) {
     clearTimeout: () => {},
     chrome: {
       runtime: {
+        getManifest: () => ({ version: '0.4.0' }),
         onMessage: { addListener() {} },
         sendMessage(message) {
           if (message.type === 'take-bundle') return new Promise((resolve) => page.answers.push(resolve));
@@ -600,6 +729,7 @@ test('financial-hub.js posts nothing if the page moved to another destination be
     `${DEFAULT_ORIGIN}/carteras/importar?broker=myinvestor&modo=nueva`,
     `${DEFAULT_ORIGIN}/carteras/importar?sesion=12`,
     `${DEFAULT_ORIGIN}/carteras`,
+    importUrlOf(PORTFOLIO_A).replace(DEFAULT_ORIGIN, APP_ORIGIN),
   ]) {
     const page = await handoffPage();
     await page.ask();
